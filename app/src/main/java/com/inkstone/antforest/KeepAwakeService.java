@@ -11,9 +11,13 @@ import android.os.IBinder;
 import android.os.PowerManager;
 
 /**
- * 免锁屏：持有一把常亮的唤醒锁，让屏幕一直亮着。
+ * 免锁屏的"常亮锁"实现：持有一把常亮的唤醒锁，让屏幕一直亮着。
  * 屏幕不熄灭就不会进锁屏，定时任务到点时自然处于"已解锁"状态。
- * 不改动锁屏密码，也不依赖 Smart Lock 或充电状态。
+ *
+ * 为什么需要它：设备设了锁屏密码时，AOSP 的 lockscreen.disabled 一定被忽略
+ * （LockPatternUtils#isLockScreenDisabled 里 `if (isSecure()) return false;`），
+ * 这是不作弊、不 root 的前提下唯一能保证"到点不用解锁"的办法。
+ * 关闭免锁屏时 {@link NoLock#set} 会立刻 stop 本服务，屏幕恢复正常熄灭。
  */
 public class KeepAwakeService extends Service {
 
@@ -27,16 +31,28 @@ public class KeepAwakeService extends Service {
     }
 
     public static void start(Context c) {
-        Intent i = new Intent(c, KeepAwakeService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            c.startForegroundService(i);
-        } else {
-            c.startService(i);
+        // 先置位，界面立刻能看到"运行中"；真失败时在 catch 里回滚
+        running = true;
+        try {
+            Intent i = new Intent(c, KeepAwakeService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                c.startForegroundService(i);
+            } else {
+                c.startService(i);
+            }
+        } catch (Throwable t) {
+            running = false;
+            Logs.i("常亮锁启动失败: " + t);
         }
     }
 
     public static void stop(Context c) {
-        c.stopService(new Intent(c, KeepAwakeService.class));
+        running = false;
+        try {
+            c.stopService(new Intent(c, KeepAwakeService.class));
+        } catch (Throwable t) {
+            Logs.i("常亮锁停止失败: " + t);
+        }
     }
 
     @Override
@@ -52,8 +68,9 @@ public class KeepAwakeService extends Service {
                 try {
                     wakeLock.acquire();
                     running = true;
-                    Logs.i("免锁屏已开启：屏幕将保持常亮，不会自动进入锁屏");
+                    Logs.i("免锁屏已开启（常亮锁）：屏幕保持常亮，不会自动进入锁屏");
                 } catch (Throwable t) {
+                    running = false;
                     Logs.i("获取常亮锁失败: " + t);
                 }
             }
@@ -68,8 +85,8 @@ public class KeepAwakeService extends Service {
                     CH, "免锁屏", NotificationManager.IMPORTANCE_LOW));
         }
         Notification n = new Notification.Builder(this)
-                .setContentTitle("免锁屏已开启")
-                .setContentText("屏幕保持常亮，定时任务到点可直接执行")
+                .setContentTitle("免锁屏已开启（常亮锁）")
+                .setContentText("设备有锁屏密码，屏幕保持常亮以免进入锁屏；关闭免锁屏即恢复正常熄灭")
                 .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                 .setOngoing(true)
                 .setChannelId(CH)
@@ -89,7 +106,7 @@ public class KeepAwakeService extends Service {
             }
             wakeLock = null;
         }
-        Logs.i("免锁屏已关闭：屏幕恢复自动熄灭");
+        Logs.i("常亮锁已释放：屏幕恢复自动熄灭，唤醒需要解锁");
         super.onDestroy();
     }
 

@@ -126,19 +126,31 @@ MediaProjection 的确认弹窗是系统 UI，应用无法绕过，但**本应�
 
 ## 免锁屏开关：开=免锁屏，关=恢复锁屏（本次更新 d）
 
-| 操作 | 实际动作 | 结果 |
-| --- | --- | --- |
-| 打开 | `lockscreen.disabled=1` → 回读校验 → 记录本机状态；顺手 `requestDismissKeyguard` 收起当前锁屏 | 屏幕该熄就熄，点亮后不用解锁/滑动 |
-| 关闭 | `lockscreen.disabled=0` → 回读校验 → **释放 `KeepAwakeService` 常亮锁** | 锁屏立刻恢复：设了密码就要输密码，没设密码就是滑动解锁 |
+开关分两层实现，程序按设备实际情况自动选择，界面会显示当前用的是哪一层：
 
-- 之前"关闭没反应"的三个原因都修了：没有回读校验、桌面快捷开关走的是另一套（只开常亮锁）、关闭时不释放常亮锁。
-- 界面会显示 `当前状态 + 系统值 lockscreen.disabled=? + 设备密码：有/无`，一眼看出到底生效没有。
-- 新增「立即锁屏验证」按钮（`GLOBAL_ACTION_LOCK_SCREEN`，Android 9+），关闭免锁屏后当场锁屏，
-  能立刻确认是不是要密码；想重新设密码可点「系统「安全 / 锁屏密码」设置」。
-- 系统规则无法绕过：**有锁屏密码时 `lockscreen.disabled` 会被 AOSP/EMUI 忽略**，界面会如实说明，
-  这时要真正免锁屏只能把密码改成「无」。
-- `LockToggleActivity`（桌面快捷开关）本次补进 `AndroidManifest.xml`（之前压根没注册，所以点了没反应），
-  并且和主界面共用 `NoLock` 这一套逻辑。
+| 层 | 触发条件 | 做法 | 效果 |
+| --- | --- | --- | --- |
+| 系统开关 | **设备未设锁屏密码** | 写 `lockscreen.disabled=1`（**`Settings.System` 才是 AOSP 读取的位置**，同时写 `Settings.Secure` 兼容个别 ROM）+ 回读校验 | 屏幕该熄就熄（最省电），唤醒不用解锁 |
+| 常亮锁 | **设备设有锁屏密码** | 启动 `KeepAwakeService` 持有 `SCREEN_BRIGHT_WAKE_LOCK` | 屏幕不熄灭就不进锁屏，到点自然不用解锁 |
+
+关闭开关时两者都撤销：`lockscreen.disabled` 写回 0（System + Secure）、**立刻释放常亮锁**，
+屏幕恢复正常熄灭 → 再唤醒必须输入密码。
+
+| 操作 | 实际动作 |
+| --- | --- |
+| 打开（无密码） | 写 System/Secure 两个键 → 回读校验 → `requestDismissKeyguard` 收起当前锁屏 |
+| 打开（有密码） | 启动常亮锁（系统开关此时必定被忽略，不再假装生效） |
+| 关闭 | 两键写 0 + 释放常亮锁 + 同步本机状态；界面提示"唤醒需要输入密码" |
+
+- 旧版"没实现"的三个真因：① 只写了 `Settings.Secure`，而 AOSP 读的是 `Settings.System`；
+  ② 有锁屏密码时 `lockscreen.disabled` 被 `LockPatternUtils#isLockScreenDisabled` 直接忽略，没有退路；
+  ③ 关闭时不释放常亮锁、桌面快捷开关还走另一套逻辑。
+- 界面显示：`当前状态 + 生效方式（系统开关/常亮锁）+ lockscreen.disabled 的 System/Secure 值 + 设备密码：有/无`。
+- 「立即锁屏验证」按钮（`GLOBAL_ACTION_LOCK_SCREEN`，Android 9+）关闭免锁屏后当场锁屏，立刻确认是否要密码。
+- `LockToggleActivity`（桌面快捷开关）已补进 `AndroidManifest.xml`（之前没注册，点了没反应），并与主界面共用 `NoLock`。
+- 开机后 `ScheduleReceiver` 会调 `NoLock.restoreOnBoot()`：有密码的机器重新拿常亮锁，避免重启后又要解锁。
+- 有密码的机器用常亮锁，屏幕会一直亮（更耗电）；想彻底免锁屏且省电，只能把锁屏密码改成「无」。
+
 
 ## 构建
 

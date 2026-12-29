@@ -211,9 +211,9 @@ public class MainActivity extends Activity implements Logs.Sink {
         TextView lockHint = new TextView(this);
         lockHint.setTextSize(11);
         lockHint.setTextColor(Color.GRAY);
-        lockHint.setText("开关两个方向都会真的生效：打开写入 lockscreen.disabled=1（屏幕该熄就熄，唤醒不用解锁）；"
-                + "关闭写回 0 并释放常亮锁，锁屏立刻恢复 —— 设备设了密码就恢复「必须输密码」。"
-                + "\n系统规定有锁屏密码时免锁屏会被忽略，界面会如实提示；这时请先把密码改成「无」。"
+        lockHint.setText("开关两个方向都会真的生效：打开 = 关掉锁屏（有密码时自动改用「常亮锁」，屏幕不熄灭就不会要求解锁）；"
+                + "关闭 = 立刻释放常亮锁并把 lockscreen.disabled 写回 0，屏幕恢复正常熄灭，唤醒必须输密码。"
+                + "\n系统规定「有锁屏密码」时 lockscreen.disabled 一定被忽略，所以有密码的机器走常亮锁这条路。"
                 + "\n需要一次 adb 授权：adb shell pm grant com.inkstone.antforest android.permission.WRITE_SECURE_SETTINGS");
         lockHint.setPadding(0, dp(4), 0, dp(8));
         root.addView(lockHint);
@@ -387,8 +387,12 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + (Prefs.schedEnabled(this) ? "\n（平时不执行 ①②、不取帧；到点自动执行并自动排下一天）" : ""));
 
         if (lockState != null) {
+            String mech = NoLock.activeMechanism(this);
             lockState.setText("当前：" + NoLock.describe(this)
-                    + "\n系统值 lockscreen.disabled=" + NoLock.systemValue(this)
+                    + "\n生效方式：" + (mech == null ? "无" : ("wake".equals(mech) ? "常亮锁" : "系统开关"))
+                    + " ｜ 常亮锁：" + (KeepAwakeService.isRunning() ? "运行中" : "未运行")
+                    + "\nlockscreen.disabled：System=" + NoLock.systemValue(this)
+                    + " Secure=" + NoLock.secureValue(this)
                     + " ｜ 设备密码：" + (NoLock.isDeviceSecure(this) ? "有" : "无"));
         }
 

@@ -39,6 +39,12 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 Logs.i("开机：恢复定时任务（此时不做 ①②，到点再自动准备）");
                 Scheduler.schedule(context);
             }
+            // 之前开过免锁屏就接着生效：有密码的机器要重新拿常亮锁，否则重启后又会要求解锁
+            try {
+                NoLock.restoreOnBoot(context);
+            } catch (Throwable t) {
+                Logs.i("开机恢复免锁屏失败: " + t);
+            }
             return;
         }
 
