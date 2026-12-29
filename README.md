@@ -1,2 +1,65 @@
-# ant-forest-auto
-????????????(Android ???????,GitHub Actions ????)
+# 蚂蚁森林自动收能量（Ant Forest Auto）
+
+Android 无障碍服务 + 屏幕取帧实现的支付宝蚂蚁森林自动化工具：**自动收自己 + 好友能量**，并领取「领奖励」里支付宝内活动的奖励。无需 Root、不联网、不采集账号信息。
+
+> ⚠️ 仅供学习 Android 无障碍/图像识别技术使用。用自动化工具操作支付宝可能违反其用户协议，存在账号受限风险，请自行评估后使用。
+
+## 功能
+
+| 功能 | 实现方式 | 真机验证 |
+| --- | --- | --- |
+| 打开蚂蚁森林 | `alipays://platformapi/startapp?appId=60000002` 深链 | ✅ |
+| 收自己能量 | 截屏找色识别成熟能量球（高饱和亮黄绿）→ 手势点击 | ✅ 识别/点击链路通 |
+| 收好友能量 | 颜色定位「找能量」→ 反复点「一键收」（收完按钮自动消失）→ 再「找能量」 | ✅ 一次跑通 15 位好友，12 位有能量入账 |
+| 领每日奖励 | 颜色定位底部「领奖励」圆钮 → 点「领取」 | ✅ 每日 +5g 入账 |
+| 活动奖励 | 点「去看看/逛一逛/去参与」→ **1.6s 内判断是否跳出支付宝**：跳出立即返回并永久跳过；没跳出则停留 6s 领取 | ✅ 逻辑已实现 |
+| 调试取证 | 关键步骤存帧到 `Android/data/com.inkstone.antforest/files/frames/`，控件树存 `files/tree.txt` | ✅ |
+
+## 关键技术点（都是真机踩出来的）
+
+1. **蚂蚁森林是 Canvas + H5 混合渲染**：能量球、`找能量`、`一键收`、底部圆钮都**不在无障碍树里**，只能靠截图找色；而奖励面板是 DOM，有文本节点，可直接按文字点。
+2. **Android 10 没有无障碍截图 API**（`AccessibilityService.takeScreenshot` 需要 API 30），所以用 **MediaProjection + VirtualDisplay + ImageReader** 前台服务取帧。
+3. **H5 节点 `performAction(ACTION_CLICK)` 常返回 true 但无效果**，必须用 `dispatchGesture` 按坐标点。
+4. **`Resources.getDisplayMetrics()` 不含导航栏**（2139 vs 2340），坐标会整体偏移一个导航栏高度 → 必须用 `getRealMetrics()`。
+5. **成熟 / 未成熟能量球靠饱和度区分**：可收球 `S≈1.0 V≈0.96`（`#BAF600` 附近），未成熟或已收完的是半透明淡绿 `S≈0.45`。
+6. **「一键收」收完会自动消失**，即天然的状态判断，不需要识别颜色深浅。
+7. **顶部 HUD 有坑**：右上「Protect」叶子、右侧「领奖」礼盒、左侧 0g 小窗都是高饱和绿/橙色块，会被误识别成能量球，必须用固定区域排除；万一误点导致页面跳走，用「标题不含 Ant Forest 就回退 + 拉黑该坐标」兜底。
+
+## 构建
+
+代码全部通过 GitHub Actions 云端构建，产物在 Actions 的 artifact 里：
+
+- 推送 `main` 触发构建 → `gradle assembleDebug` → 上传 APK
+- **版本号自动递增**：`versionCode = 1000 + GITHUB_RUN_NUMBER`，`versionName = 1.0.<run_number>`
+- **固定签名**：首次构建由 CI 用 `keytool` 生成 `app/antforest.jks` 并提交回仓库，之后所有构建签名一致，可直接覆盖安装/升级
+
+## 使用
+
+1. 安装 APK，打开「森林收割机」
+2. `① 开启无障碍服务` → 在系统设置里勾选「森林收割机」
+3. `② 授权截图` → 允许录屏（**每次重启手机需重新授权**）
+4. `③ 开始收能量`
+
+运行期间保持亮屏、不要锁屏（MediaProjection 在锁屏下无法取帧）。
+
+## 目录结构
+
+```
+app/src/main/java/com/inkstone/antforest/
+├── MainActivity.java              # 控制台：权限、启动/停止、调试入口
+├── ScreenCaptureService.java      # MediaProjection 前台服务取帧
+├── ForestAccessibilityService.java# 手势注入 + 控件树遍历 + 页面判断
+├── ForestEngine.java              # 主流程状态机
+├── EnergyBallDetector.java        # 能量球连通域检测
+├── Pixels.java                    # 颜色连通块定位按钮
+├── Config.java                    # 坐标/阈值/开关
+└── Logs.java                      # logcat + 界面日志
+```
+
+## 日志
+
+```bash
+adb logcat -s AntForest:I          # 运行日志
+adb shell ls /sdcard/Android/data/com.inkstone.antforest/files/frames/   # 调试帧
+adb shell cat /sdcard/Android/data/com.inkstone.antforest/files/tree.txt # 控件树（需先点按钮导出）
+```

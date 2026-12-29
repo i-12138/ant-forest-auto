@@ -409,36 +409,11 @@ public class ForestEngine implements Runnable {
             Logs.i("回不到自己的森林，跳过领奖励");
             return;
         }
-        boolean opened = false;
-        for (int attempt = 1; attempt <= 3 && running && !opened; attempt++) {
-            Bitmap bmp = ScreenCaptureService.grab();
-            if (bmp == null) {
-                return;
-            }
-            Point p = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
-            bmp.recycle();
-            if (p == null) {
-                p = new Point(Math.round(Config.rewardIconX * scaleX), Math.round(Config.rewardIconY * scaleY));
-                Logs.i("没定位到「领奖励」圆钮，用兜底坐标 " + p.x + "," + p.y);
-            } else {
-                Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
-            }
-            s.tap(p.x, p.y);
-            for (int w = 0; w < 5 && running; w++) {
-                sleep(1200);
-                if (!s.findClickable("领取").isEmpty()) {
-                    opened = true;
-                    break;
-                }
-            }
-            if (!opened) {
-                Logs.i("第" + attempt + "次没打开奖励面板");
-            }
-        }
+        boolean opened = openRewardPanel(s);
         saveFrame("10_reward_panel");
 
         int claimed = 0;
-        for (int round = 1; round <= 4 && running; round++) {
+        for (int round = 1; round <= 3 && running; round++) {
             List<AccessibilityNodeInfo> list = s.findClickable("领取");
             if (list.isEmpty()) {
                 break;
@@ -463,57 +438,105 @@ public class ForestEngine implements Runnable {
         sleep(1200);
     }
 
+    /** 打开发放奖励面板（定位失败则用兜底坐标）。 */
+    private boolean openRewardPanel(ForestAccessibilityService s) {
+        if (s == null) {
+            return false;
+        }
+        for (int attempt = 1; attempt <= 3 && running; attempt++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp == null) {
+                return false;
+            }
+            Point p = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
+            bmp.recycle();
+            if (p == null) {
+                p = new Point(Math.round(Config.rewardIconX * scaleX),
+                        Math.round(Config.rewardIconY * scaleY));
+                Logs.i("没定位到「领奖励」圆钮，用兜底坐标 " + p.x + "," + p.y);
+            } else {
+                Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
+            }
+            s.tap(p.x, p.y);
+            for (int w = 0; w < 5 && running; w++) {
+                sleep(1200);
+                if (!s.findClickable("领取").isEmpty()) {
+                    return true;
+                }
+            }
+            Logs.i("第" + attempt + "次没打开奖励面板");
+        }
+        return false;
+    }
+
+    /**
+     * 做活动任务：点进去后立刻判断有没有跳出支付宝。
+     * 跳出 → 立即返回并永久跳过该项；没跳出 → 说明是支付宝内活动，停留几秒拿奖励。
+     */
     private void browseTasks(ForestAccessibilityService s) {
+        java.util.Set<String> skipped = new java.util.HashSet<>();
         int done = 0;
-        for (int i = 0; i < 4 && running; i++) {
-            List<AccessibilityNodeInfo> acts = s.findClickable("去看看", "逛一逛", "去参与");
-            // 跳过会跳到淘宝等外部 App 的任务，降低风险
+        for (int i = 0; i < 6 && running; i++) {
+            List<AccessibilityNodeInfo> acts = s.findClickable("去看看", "逛一逛", "去参与", "立即领取");
             AccessibilityNodeInfo picked = null;
+            String label = null;
             for (AccessibilityNodeInfo c : acts) {
-                if (ForestAccessibilityService.label(c).contains("淘宝")) {
+                String l = ForestAccessibilityService.label(c);
+                if (l.contains("淘宝")) {
+                    continue; // 明显的站外活动，直接跳过
+                }
+                if (skipped.contains(l)) {
                     continue;
                 }
                 picked = c;
+                label = l;
                 break;
             }
-            if (picked != null) {
-                acts = new ArrayList<>();
-                acts.add(picked);
-            } else {
-                Logs.i("剩余任务都要跳淘宝，跳过");
+            if (picked == null) {
+                Logs.i("没有更多可做的「支付宝内」活动");
                 break;
             }
-            if (acts.isEmpty()) {
-                Logs.i("没有更多「去看看」类任务");
-                break;
-            }
-            AccessibilityNodeInfo n = acts.get(0);
             Rect r = new Rect();
-            n.getBoundsInScreen(r);
-            Logs.i("做任务：" + ForestAccessibilityService.label(n) + " @" + r.centerX() + "," + r.centerY());
-            s.click(n);
-            sleep(9000);
-            for (int b = 0; b < 3 && !s.isForestPage() && running; b++) {
+            picked.getBoundsInScreen(r);
+            Logs.i("做任务：" + label + " @" + r.centerX() + "," + r.centerY());
+            s.click(picked);
+            sleep(1600);
+
+            String pkg = s.activePackage();
+            if (!pkg.contains("Alipay")) {
+                Logs.i("该活动跳出支付宝（" + pkg + "），立即返回并跳过：" + label);
+                skipped.add(label);
                 s.back();
-                sleep(1600);
+                sleep(1300);
+                if (!s.activePackage().contains("Alipay")) {
+                    s.home();
+                    sleep(1000);
+                }
+                if (!ensureOwnForest()) {
+                    return;
+                }
+                if (!openRewardPanel(s)) {
+                    return;
+                }
+                continue;
             }
-            if (!s.isForestPage() && !ensureForest()) {
-                break;
+
+            // 仍在支付宝内：停留取奖励后返回
+            sleep(6000);
+            s.back();
+            sleep(1500);
+            if (!s.isForestPage()) {
+                s.back();
+                sleep(1500);
+            }
+            if (!s.isForestPage() && !ensureOwnForest()) {
+                return;
             }
             done++;
-            // 重新打开面板
-            Bitmap bmp = ScreenCaptureService.grab();
-            Point p = bmp == null ? null : Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
-            if (bmp != null) {
-                bmp.recycle();
+            if (!openRewardPanel(s)) {
+                return;
             }
-            if (p != null) {
-                s.tap(p.x, p.y);
-            } else {
-                s.tap(Math.round(Config.rewardIconX * scaleX), Math.round(Config.rewardIconY * scaleY));
-            }
-            sleep(3000);
         }
-        Logs.i("跳转类任务完成 " + done + " 条");
+        Logs.i("支付宝内活动完成 " + done + " 条，跳过站外活动 " + skipped.size() + " 条");
     }
 }

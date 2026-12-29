@@ -219,19 +219,20 @@ public class ForestAccessibilityService extends AccessibilityService {
         return r.width() > 0 && r.height() > 0 ? node : null;
     }
 
+    /**
+     * 点击节点。H5 页面里 performAction(ACTION_CLICK) 常返回 true 但不生效，
+     * 所以优先用坐标手势点击；只有拿不到有效坐标时才退回 ACTION_CLICK。
+     */
     public boolean click(AccessibilityNodeInfo node) {
         if (node == null) {
             return false;
         }
-        if (node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return true;
-        }
         Rect r = new Rect();
         node.getBoundsInScreen(r);
-        if (r.width() <= 0 || r.height() <= 0) {
-            return false;
+        if (r.width() > 0 && r.height() > 0) {
+            return tap(r.centerX(), r.centerY());
         }
-        return tap(r.centerX(), r.centerY());
+        return node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
     public boolean clickFirst(String... keywords) {
