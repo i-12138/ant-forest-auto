@@ -247,11 +247,16 @@ public class ForestEngine implements Runnable {
     }
 
     /**
-     * 确保停在可操作的森林首页：每轮先看是否被挡住，被挡住就依次尝试
-     * 「文案白名单按钮（关闭/跳过/我知道了…）」→「系统返回」→「右上角跳过兜底坐标」。
+     * 确保停在可操作的森林首页。
      *
-     * 每天第一次跑最容易碰上这类宣传页，而且样式不固定，所以只用白名单 + 兜底，
+     * 每轮先判断"到底卡在哪"，再对症处理：
+     *  - 连森林页都不是（被带到支付宝首页/其它活动页）→ 返回一次，还不行就重新用深链打开森林；
+     *  - 在森林页但首页元素被盖住（宣传页/活动弹窗）→ 只点白名单按钮（关闭/跳过/我知道了…），
+     *    没有就按返回，再没有就点右上角「跳过」兜底坐标。
      * 绝不点「立即体验 / 去逛逛 / 查看详情」这类会把人带走的按钮。
+     *
+     * 真机教训：之前把"不在森林页"当成"被弹窗挡住"，于是在支付宝页面上点了个 Close 图标，
+     * 8 轮都没回到森林 —— 所以必须先区分这两种情况。
      */
     private boolean ensureForestHome(String where) {
         ForestAccessibilityService s = svc();
@@ -264,6 +269,17 @@ public class ForestEngine implements Runnable {
                     Logs.i("[" + where + "] 第 " + (round - 1) + " 轮后回到森林首页");
                 }
                 return true;
+            }
+            if (!s.isForestPage()) {
+                Logs.i("[" + where + "] 当前不在森林页（" + s.activePackage() + "），先返回");
+                s.back();
+                sleep(1500);
+                if (!s.isForestPage()) {
+                    Logs.i("[" + where + "] 返回后仍不在森林，重新用深链打开");
+                    openForest();
+                    sleep(9000);
+                }
+                continue;
             }
             if (s.closePopups()) {
                 sleep(1200);
@@ -282,6 +298,12 @@ public class ForestEngine implements Runnable {
             }
         }
         boolean ok = isForestHome();
+        if (!ok) {
+            Logs.i("[" + where + "] 还没回到首页，最后再重开一次森林");
+            openForest();
+            sleep(9000);
+            ok = isForestHome();
+        }
         Logs.i("[" + where + "] 弹窗处理结束：" + (ok ? "已回到森林首页" : "仍在宣传页，后续步骤可能受影响"));
         return ok;
     }
@@ -876,7 +898,10 @@ public class ForestEngine implements Runnable {
             Logs.i("[抽奖] 回不到自己的森林，跳过");
             return;
         }
-        ensureForestHome("去抽奖前");
+        if (!ensureForestHome("去抽奖前")) {
+            Logs.i("[抽奖] 首页不可用（宣传页没退掉），跳过抽奖");
+            return;
+        }
         saveFrame("20_forest_before_draw");
         int entryX = Math.round(Config.drawEntryX * scaleX);
         int entryY = Math.round(Config.drawEntryY * scaleY);
