@@ -225,12 +225,15 @@ public class ForestEngine implements Runnable {
     /**
      * 森林首页是否真的可操作（没被宣传页/活动页盖住）。
      *
-     * 判据：标题含 "Ant Forest"，并且能识别到首页的两个画布元素之一
+     * 判据只看**画面证据**：在支付宝里，且能识别到首页的两个画布元素之一
      * （右下「找能量」药丸 或 底部「领奖励」圆钮）。全屏宣传页把整页盖住时这两个都找不到。
+     *
+     * 刻意不再依赖 forestTitle()：无障碍树抖动时它经常返回 null，
+     * 用标题判断会把"在森林页但被弹窗盖住"误判成"离开森林"，然后一路按返回把人踢出去。
      */
     private boolean isForestHome() {
         ForestAccessibilityService s = svc();
-        if (s == null || !s.isForestPage()) {
+        if (s == null || !s.activePackage().contains("Alipay")) {
             return false;
         }
         Bitmap bmp = ScreenCaptureService.grab();
@@ -270,12 +273,12 @@ public class ForestEngine implements Runnable {
                 }
                 return true;
             }
-            if (!s.isForestPage()) {
-                Logs.i("[" + where + "] 当前不在森林页（" + s.activePackage() + "），先返回");
+            if (!s.activePackage().contains("Alipay")) {
+                Logs.i("[" + where + "] 已跳出支付宝（" + s.activePackage() + "），先返回");
                 s.back();
                 sleep(1500);
-                if (!s.isForestPage()) {
-                    Logs.i("[" + where + "] 返回后仍不在森林，重新用深链打开");
+                if (!s.activePackage().contains("Alipay")) {
+                    Logs.i("[" + where + "] 返回后仍在别的应用，重新用深链打开森林");
                     openForest();
                     sleep(9000);
                 }
