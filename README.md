@@ -281,6 +281,60 @@ EMUI 的安装安全校验在两种锁屏状态下要的东西不一样：
 如果确实想要「应用自己改锁屏密码」，唯一可行形态是 Device Owner 模式（需清机 + `dpm set-device-owner`），
 可以再单独做一条受 `isDeviceOwnerApp` 保护的分支。
 
+## 「假常亮」：两条路线与真机实测（1.0.54）
+
+思路是让系统认为屏幕亮着（因此不上锁），但面板尽量不耗电；有触摸/靠近再恢复。严格区分两条路：
+
+### A 路：`PROXIMITY_SCREEN_OFF_WAKE_LOCK`（真·面板熄屏）
+
+第三方能拿到的唯一「面板关、系统仍 Awake」入口（通话贴脸熄屏那套）。实测：
+
+```
+[实验] 系统声明支持 PROXIMITY_SCREEN_OFF = true
+[实验] 已获取 proximity 熄屏锁 15000ms（标签 antforest:fakeoff）
+mWakefulness=Awake
+mProximityPositive=false
+mLock:153925396 PROXIMITY_SCREEN_OFF_WAKE_LOCK 'antforest:fakeoff' ACQ=-3s210ms (uid=10241 ...)
+Display Power: state=ON
+```
+
+结论：**这台 ROM 允许第三方持锁**，但语义是「距离传感器被遮挡才熄屏、拿开就亮」——
+手机摆在桌上时 `mProximityPositive=false`，面板照常亮。所以它是「贴脸/口袋熄屏」，
+**不能当作整夜省电的假常亮**。（App 内「实验A」可随时复验。）
+
+### B 路：常亮锁 + 亮度压到最低（已接入免锁屏）
+
+系统照常认为屏幕亮着（`mWakefulness=Awake`、不上锁），把 `Settings.System.SCREEN_BRIGHTNESS` 压到 0，
+面板仍通电但背光几乎不发光；距离传感器「靠近→离开」视为有人要用，恢复原亮度。实测数据：
+
+| 状态 | `settings get system screen_brightness` | `dumpsys display` 的 `mScreenBrightness` |
+| --- | --- | --- |
+| 正常 | 75 | 2941 |
+| 压暗 | 0 | **156（≈正常的 5%）** |
+| 恢复 | 75 | 2941 |
+
+日志：`[假常亮] 屏幕压暗 75 → 0，结果=true` / `[假常亮] 亮度恢复 → 75，结果=true`。
+
+已接入的运行逻辑：
+
+- 打开免锁屏（常亮锁）→ 立刻压暗 + 开始监听距离传感器；
+- 手靠近再离开 → 恢复亮度（即"解除欺骗"）；
+- 收取任务开始前 → 恢复亮度（识别、手势、人看都正常）；任务结束 → 若免锁屏仍开着则重新压暗；
+- 关闭免锁屏 / 服务销毁 → **一定**恢复原亮度，不会把用户屏幕留在最暗。
+
+压暗需要一次 adb 授权：
+
+```bash
+adb shell appops set com.inkstone.antforest WRITE_SETTINGS allow
+```
+
+### 想更省电：把常亮限制在定时窗口内
+
+B 路已经把背光这块大头压掉了，但面板仍通电。要把耗电降到接近锁屏水平，
+是让常亮锁只在「到点前 N 分钟 → 任务结束」这段窗口内持有（其余时间正常锁屏）。
+这一步不依赖任何 hack，需要的话可以再加一个开关。
+
+
 
 ## 使用
 
