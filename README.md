@@ -124,54 +124,18 @@ MediaProjection 的确认弹窗是系统 UI，应用无法绕过，但**本应�
   **定时/后台拉起的进程是新进程，读不到就用了默认值（全 true）**。现在 `ForestEngine.start()` 第一步就
   `Prefs.loadIntoConfig(ctx)`，并在日志里打印本轮实际生效的四个开关。
 
-## 免锁屏开关：开=免锁屏，关=恢复锁屏（本次更新 d）
+## 锁屏策略：不做免锁屏，只做到点自动解锁（1.0.58 起）
 
-开关分两层实现，程序按设备实际情况自动选择，界面会显示当前用的是哪一层：
-
-| 层 | 触发条件 | 做法 | 效果 |
-| --- | --- | --- | --- |
-| 系统开关 | **设备未设锁屏密码** | 写 `lockscreen.disabled=1`（**`Settings.System` 才是 AOSP 读取的位置**，同时写 `Settings.Secure` 兼容个别 ROM）+ 回读校验 | 屏幕该熄就熄（最省电），唤醒不用解锁 |
-| 常亮锁 | **设备设有锁屏密码** | 启动 `KeepAwakeService` 持有 `SCREEN_BRIGHT_WAKE_LOCK` | 屏幕不熄灭就不进锁屏，到点自然不用解锁 |
-
-关闭开关时两者都撤销：`lockscreen.disabled` 写回 0（System + Secure）、**立刻释放常亮锁**，
-屏幕恢复正常熄灭 → 再唤醒必须输入密码。
-
-| 操作 | 实际动作 |
-| --- | --- |
-| 打开（无密码） | 写 System/Secure 两个键 → 回读校验 → `requestDismissKeyguard` 收起当前锁屏 |
-| 打开（有密码） | 启动常亮锁（系统开关此时必定被忽略，不再假装生效） |
-| 关闭 | 两键写 0 + 释放常亮锁 + 同步本机状态；界面提示"唤醒需要输入密码" |
-
-- 旧版"没实现"的三个真因：① 只写了 `Settings.Secure`，而 AOSP 读的是 `Settings.System`；
-  ② 有锁屏密码时 `lockscreen.disabled` 被 `LockPatternUtils#isLockScreenDisabled` 直接忽略，没有退路；
-  ③ 关闭时不释放常亮锁、桌面快捷开关还走另一套逻辑。
-- 界面显示：`当前状态 + 生效方式（系统开关/常亮锁）+ lockscreen.disabled 的 System/Secure 值 + 设备密码：有/无`。
-- 「立即锁屏验证」按钮（`GLOBAL_ACTION_LOCK_SCREEN`，Android 9+）关闭免锁屏后当场锁屏，立刻确认是否要密码。
-- `LockToggleActivity`（桌面快捷开关）已补进 `AndroidManifest.xml`（之前没注册，点了没反应），并与主界面共用 `NoLock`。
-- 开机后 `ScheduleReceiver` 会调 `NoLock.restoreOnBoot()`：有密码的机器重新拿常亮锁，避免重启后又要解锁。
-- 有密码的机器用常亮锁，屏幕会一直亮（更耗电）；想彻底免锁屏且省电，只能把锁屏密码改成「无」。
-
-### 真机三连踩坑（2026-12-29 POT-AL00 / EMUI 10 实测）
-
-在带锁屏 PIN 的机器上把开关点开/点开一遍，日志依次暴露了三个真问题，都已修掉：
-
-```
-1) 免锁屏：写 Settings.System 失败 java.lang.IllegalArgumentException:
-   You cannot change private secure settings.       ← 旧版写的 Settings.Secure 根本没人读
-2) W ActivityManager: Unable to start service Intent { cmp=.../.KeepAwakeService } U=0: not found
-                                                    ← 常亮锁服务没在 AndroidManifest 里注册
-3) 旧逻辑只写设置、不释放常亮锁，关闭后屏幕照样不熄 → 看起来"开关没反应"
-```
-
-修完后的实测（21:09–21:10）：
-
-| 操作 | `settings get secure lockscreen.disabled` | 常亮锁 | 界面状态 |
-| --- | --- | --- | --- |
-| 点「开」 | 1 | `SCREEN_BRIGHT_WAKE_LOCK 'antforest:keepawake'` 已持有 | 已开启（常亮锁模式）｜常亮锁：运行中 |
-| 点「关」 | 0 | 0 个 antforest 唤醒锁 | 已关闭：锁屏已恢复，唤醒需要输入密码 |
-
-关闭后按电源键熄屏 → 再唤醒：`mWakefulness=Asleep` → `isStatusBarKeyguard=true`（PIN 键盘弹出），
-即"关闭就是恢复密码解锁"确实成立。
+> 1.0.54–1.0.57 曾提供「免锁屏 / 常亮锁」开关：无密码时写 `lockscreen.disabled`，
+> 有密码时改用常亮锁让屏幕不熄灭。**1.0.58 已整体移除** —— 既然能自动输 PIN，
+> 就没必要再为了"不用解锁"而让屏幕常亮或改系统锁屏设置：
+>
+> - 屏幕该熄就熄，待机耗电与普通手机一致；
+> - 到点由无障碍服务点亮屏幕 → 上滑 → 逐个点击锁屏键盘输入本机保存的 PIN → 开始收取 → 跑完锁回去。
+>
+> 详细机制与实测见下文「到点自动解锁」。以下老结论保留作复盘：`lockscreen.disabled` 在 AOSP 里读的是
+> `Settings.System`（不是 Secure），且 `LockPatternUtils#isLockScreenDisabled` 遇到安全锁屏会直接返回 false；
+> 本机 EMUI 甚至拒绝第三方写该键 —— 这也是最终放弃这条路的原因之一。
 
 ### ② 的另一个真机坑：差点点到对话框标题
 
@@ -195,27 +159,11 @@ MediaProjection 的确认弹窗是系统 UI，应用无法绕过，但**本应�
 - **版本号自动递增**：`versionCode = 1000 + GITHUB_RUN_NUMBER`，`versionName = 1.0.<run_number>`
 - **固定签名**：首次构建由 CI 用 `keytool` 生成 `app/antforest.jks` 并提交回仓库，之后所有构建签名一致，可直接覆盖安装/升级
 
-## 状态栏图标（免锁屏指示）
+## 状态栏图标
 
-运行时若采集服务在前台，常驻通知图标会跟随「免锁屏」状态：
-
-| 免锁屏 | 图标 | 通知外观 |
-| --- | --- | --- |
-| 开启 | 琥珀色实心圆（`ic_stat_on`，`#FFC107`） | `setColorized(true)` + `setColor(琥珀)`，标题带「· 免锁屏」 |
-| 关闭 | 白色圆环（`ic_stat_off`） | 普通样式，标题「森林收割机运行中」 |
-
-切换开关时会调用 `ScreenCaptureService.refreshNotification()` 立即刷新，无需重启采集服务。
-（省电模式下任务结束采集服务会退出，通知随之消失，这是预期行为。）
-
-### 真机实测（HUAWEI POT-AL00 / EMUI Android 10）
-
-| 状态 | 通知对象 | 状态栏实际像素 |
-| --- | --- | --- |
-| 免锁屏开启 | `icon=drawable/ic_stat_on`、`color=0xffffc107` | 图标为**琥珀色带星形**；状态栏内黄色像素 306 个（x 407–428） |
-| 免锁屏关闭 | `icon=drawable/ic_stat_off`、`color=0xffffffff` | 图标为**白色圆环**；黄色像素 0 个 |
-
-结论：EMUI 10 不会把彩色小图标强行染白，琥珀/白两种状态肉眼可辨。
-（`adb shell dumpsys notification --noredact | grep ic_stat_` 可直接核对。）
+采集服务在前台时会显示常驻通知「森林收割机运行中」，用白色圆环图标（`ic_stat_off`）。
+免锁屏移除后不再做琥珀/白双色区分；省电模式下任务结束采集服务退出，通知随之消失，属预期行为。
+（`adb shell dumpsys notification --noredact | grep ic_stat_` 可核对图标。）
 
 ## 在 EMUI 上安装 APK（绕过华为安装检查）
 
@@ -264,26 +212,23 @@ EMUI 的安装安全校验在两种锁屏状态下要的东西不一样：
 实测（2026-12-29 21:22）：`versionName=1.0.51`、`lastUpdateTime=21:22:54`，
 `/data/local/tmp/push_install.log` 输出 `Success`。
 
-### 为什么不做「应用存一个 PIN，开关时自动改系统锁屏密码」
+### 为什么不做「开关时自动改系统锁屏密码」
 
-这个思路能省一次输入，但在 Android 10 上做不到，而且不安全：
+改成「清空密码 / 用存的 PIN 设回密码」在 Android 10 上做不到：
 
-- 清除/重设锁屏凭据的唯一编程接口是 `DevicePolicyManager.resetPassword` / `setPasswordQuality`，
+- 清除或重设锁屏凭据的唯一编程接口是 `DevicePolicyManager.resetPassword` / `setPasswordQuality`，
   从 Android 8 起**只对 Device Owner / Profile Owner 开放**，普通设备管理器调用抛 `SecurityException`；
 - 成为 Device Owner 需要 `adb shell dpm set-device-owner`，且要求设备**没有任何账号**——
   已登录华为账号的机器会直接失败（`already some accounts on the device`），要清机重配；
 - `settings put secure lockscreen.disabled` 属系统私有键，第三方即使有 `WRITE_SECURE_SETTINGS`
-  也会被拒（实测 `IllegalArgumentException: You cannot change private secure settings.`）；
-- 把锁屏 PIN 明文存进 `SharedPreferences` 属于把设备凭据落盘，而本应用 `allowBackup="true"`，
-  会被云备份带走；用「省一次输入」换这个风险不划算。
+  也会被拒（实测 `IllegalArgumentException: You cannot change private secure settings.`）。
 
-因此默认方案保持：**有密码 → 常亮锁保证不用解锁；升级时用上面的脚本把状态临时切回密码锁屏**。
-如果确实想要「应用自己改锁屏密码」，唯一可行形态是 Device Owner 模式（需清机 + `dpm set-device-owner`），
-可以再单独做一条受 `isDeviceOwnerApp` 保护的分支。
+所以最终方案是「不动系统锁屏设置，只到点自己输一次 PIN」。代价是要把 PIN 存在本机（用户已确认接受），
+因此做了这些收敛：`allowBackup="false"`（不进云备份）、界面可一键清除、建议用本机专用 PIN。
 
-## 「假常亮」：两条路线与真机实测（1.0.54）
+## 附：「假常亮」两条路线与实测（实验，1.0.54）
 
-思路是让系统认为屏幕亮着（因此不上锁），但面板尽量不耗电；有触摸/靠近再恢复。严格区分两条路：
+> 这一节的代码保留为**调试实验**（主界面的「实验A / 实验B」按钮），不再参与正式流程。
 
 ### A 路：`PROXIMITY_SCREEN_OFF_WAKE_LOCK`（真·面板熄屏）
 
@@ -302,7 +247,7 @@ Display Power: state=ON
 手机摆在桌上时 `mProximityPositive=false`，面板照常亮。所以它是「贴脸/口袋熄屏」，
 **不能当作整夜省电的假常亮**。（App 内「实验A」可随时复验。）
 
-### B 路：常亮锁 + 亮度压到最低（已接入免锁屏）
+### B 路：常亮锁 + 亮度压到最低（实验）
 
 系统照常认为屏幕亮着（`mWakefulness=Awake`、不上锁），把 `Settings.System.SCREEN_BRIGHTNESS` 压到 0，
 面板仍通电但背光几乎不发光；距离传感器「靠近→离开」视为有人要用，恢复原亮度。实测数据：
@@ -334,10 +279,10 @@ B 路已经把背光这块大头压掉了，但面板仍通电。要把耗电降
 是让常亮锁只在「到点前 N 分钟 → 任务结束」这段窗口内持有（其余时间正常锁屏）。
 这一步不依赖任何 hack，需要的话可以再加一个开关。
 
-## 真锁屏 + 到点自动输 PIN 解锁（1.0.56，最省电）
+## 到点自动输 PIN 解锁（1.0.58 起唯一的锁屏策略）
 
-前两种「免锁屏」都是让屏幕别锁上；这一种反过来：**平时就和普通手机一样真锁屏**（屏幕正常熄灭、
-耗电和待机一致），到点那一刻由无障碍服务把 PIN 打进锁屏键盘，解完自动跑，跑完再锁回去。
+**平时就和普通手机一样真锁屏**（屏幕正常熄灭、耗电与待机一致），到点那一刻由无障碍服务把 PIN
+打进锁屏键盘，解完自动跑，跑完再锁回去。没有"免锁屏/常亮锁"开关，保存 PIN 即生效。
 
 ### 为什么不伪造距离传感器
 
@@ -358,23 +303,22 @@ App 侧没有注入 API，连 shell 也没有入口，要伪造只能 root 改 H
 （同屏多个同数字节点时取最靠下的键盘键）→ 校验 `isKeyguardLocked()`，失败最多重试 3 次。
 
 - `ScheduleReceiver` 到点先尝试自动解锁，成功则后台直启引擎（完全不碰界面），失败才退回唤醒界面；
-- `ForestEngine` 收尾时若该模式开启，调用 `GLOBAL_ACTION_LOCK_SCREEN` 把屏幕锁回去；
-- 界面：PIN 输入框 + 保存/清除 + 「到点自动解锁」开关 + 「测试：锁屏 → 5 秒后自动解锁」；
-- 开启该模式时会自动关掉免锁屏（常亮锁），两者互斥。
+- `ForestEngine` 收尾时调用 `GLOBAL_ACTION_LOCK_SCREEN` 把屏幕锁回去，回到普通待机；
+- 界面：PIN 输入框 + 保存/清除 + 「立即锁屏」+「测试：锁屏 → 5 秒后自动解锁」，没有额外开关。
 
-### 真机自测日志（2026-12-29 21:45，POT-AL00）
+### 真机自测日志（2026-12-29 22:01，1.0.58，POT-AL00）
 
 ```
-21:45:11  自测：先锁屏
-21:45:16  [自动解锁] 已点亮屏幕
-21:45:16  [自动解锁] 没看到 PIN 键盘，上滑一次
-21:45:19  [自动解锁] 已输入 PIN（第 1 次），等待校验
-21:45:20  [自动解锁] 解锁成功
-21:45:20  [自动解锁] 自测结果：成功解锁
+22:01:04  [自动解锁] 自测开始：先锁屏，然后 5000ms 后自动解锁
+22:01:04  立即锁屏：已发出锁屏指令
+22:01:09  [自动解锁] 已点亮屏幕
+22:01:09  [自动解锁] 没看到 PIN 键盘，上滑一次
+22:01:12  [自动解锁] 已输入 PIN（第 1 次），等待校验
+22:01:13  [自动解锁] 解锁成功
 ```
 
-PC 侧同步采样 `dumpsys window`：T+3s / T+6s `isStatusBarKeyguard=true`，T+9s 起 `false` ——
-从锁屏到解锁约 9 秒（含 5 秒等待），一次输入即成功。
+PC 侧同步采样：T+3s `mWakefulness=Asleep` + `isStatusBarKeyguard=true`（屏幕真的熄了），
+T+6s 被点亮，T+9s 起 `isStatusBarKeyguard=false` —— 从熄屏到解锁约 9 秒，一次输入即成功。
 
 ### 安全与边界
 
@@ -382,6 +326,8 @@ PC 侧同步采样 `dumpsys window`：T+3s / T+6s `isStatusBarKeyguard=true`，T
   建议把它设成**这台手机专用的锁屏 PIN**（不要和支付密码、华为账号密码相同）。
 - 只支持**数字 PIN**；图案解锁、混合密码不支持。
 - 依赖无障碍服务（手势注入）；锁屏键盘的控件文案随 ROM 变化，个别机型可能需要微调。
+- 应用升级会由系统清掉无障碍授权；`AutoPrep.ensureAccessibility()` 会在到点时自动重新开启。
+
 
 
 
@@ -403,11 +349,12 @@ PC 侧同步采样 `dumpsys window`：T+3s / T+6s `isStatusBarKeyguard=true`，T
 
 ```
 app/src/main/java/com/inkstone/antforest/
-├── MainActivity.java              # 控制台：自动准备、三个开关、定时、免锁屏、调试
+├── MainActivity.java              # 控制台：自动准备、三个开关、定时、PIN、调试
 ├── AutoPrep.java                  # 步骤 ① 无障碍 + ② 截图授权 的自动完成
-├── NoLock.java                    # 免锁屏：写入 + 回读校验 + 恢复锁屏
+├── KeyguardUnlock.java            # 到点自动解锁：点亮 → 上滑 → 逐位点击 PIN
+├── NoLock.java                    # 小工具：立即锁屏 / 打开锁屏设置
 ├── Scheduler.java                 # 每日定时（基准时间 + 随机延迟）
-├── ScheduleReceiver.java          # 到点触发：先点亮屏幕，能后台直启就直启
+├── ScheduleReceiver.java          # 到点触发：先自动解锁，能后台直启就直启
 ├── LaunchActivity.java            # 定时唤醒界面：解锁 → 自动准备 ①② → 跑引擎
 ├── ScreenCaptureService.java      # MediaProjection 前台服务取帧（可随时释放）
 ├── ForestAccessibilityService.java# 手势注入 + 控件树遍历 + 页面判断
@@ -415,9 +362,8 @@ app/src/main/java/com/inkstone/antforest/
 ├── EnergyBallDetector.java        # 能量球连通域检测
 ├── Pixels.java                    # 颜色连通块定位按钮
 ├── Config.java                    # 坐标/阈值/开关
-├── Prefs.java                     # 开关与定时持久化（含 loadIntoConfig）
-├── KeepAwakeService.java          # 常亮锁（旧方案，关闭免锁屏时会主动释放）
-├── LockToggleActivity.java        # 桌面快捷开关（切换免锁屏）
+├── Prefs.java                     # 开关、PIN、定时持久化（含 loadIntoConfig）
+├── FakeScreen.java                # 假常亮实验（PROXIMITY / 亮度压制）
 └── Logs.java                      # logcat + 界面日志
 ```
 
