@@ -165,6 +165,8 @@ public class MainActivity extends Activity implements Logs.Sink {
                               : "免锁屏：已关闭（唤醒需要解锁）")
                     : err;
             lockState.setText("当前：" + NoLock.describe(this) + (err == null ? "" : "\n" + err));
+            // 状态栏图标颜色跟随免锁屏状态：开=琥珀色，关=白色
+            ScreenCaptureService.refreshNotification(this);
             try {
                 android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) {
