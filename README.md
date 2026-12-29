@@ -95,13 +95,27 @@ App 首页「定时收取」区域：
 **Android 10 的后台启动 Activity 限制**，与有没有锁屏密码无关（实测清空 PIN、甚至
 `locksettings set-disabled true` 都无效）。最终用三件套解决：
 
-1. **免锁屏开关（推荐）**：桌面快捷方式一点即开，App 内持有一把 `SCREEN_BRIGHT_WAKE_LOCK`，
-   屏幕不会自动熄灭、也就不会进锁屏。不需要改锁屏密码、不依赖 Smart Lock、不依赖充电状态。
-   （也可用系统 Smart Lock 让设备保持「已解锁」）
+1. **免锁屏开关（应用界面内）**：写入 `Settings.Secure#lockscreen.disabled=1`，直接关掉系统锁屏。
+   **屏幕该熄就熄（省电）**，唤醒时不再要求解锁/滑动。需要：
+   - `WRITE_SECURE_SETTINGS` 权限（`adb shell pm grant com.inkstone.antforest android.permission.WRITE_SECURE_SETTINGS`）
+   - **设备未设置锁屏密码**（AOSP 规则：有安全锁屏时系统会忽略该开关，界面上会明确提示）
+
+   定时到点时引擎会临时持有一把带超时的常亮锁（默认 8 分钟）用于取帧，任务结束立刻松开，
+   其余时间不额外耗电。
 2. **悬浮窗权限 `SYSTEM_ALERT_WINDOW`**：这是 Android 10 后台启动 Activity 的合法豁免项
    （`adb shell appops set com.inkstone.antforest SYSTEM_ALERT_WINDOW allow`，或设置里手动开「显示在其他应用上层」）
 3. **到点直接启引擎**：`ScheduleReceiver` 里判断「未锁屏 + 无障碍已连 + 采集就绪」后直接
    `ForestEngine.start()`，**完全不启动任何 Activity**
+
+实测（2026-12-29，无锁屏密码 + 免锁屏开启）：
+
+```
+13:00:00  定时任务到点 → 到点状态：锁屏=false 无障碍=true 采集=true → 直接启动引擎
+13:00:14  已用深链打开蚂蚁森林        # 屏幕此前是 Asleep，被唤醒锁点亮
+```
+
+熄屏/唤醒验证：`mWakefulness=Asleep`（正常熄屏，且 App 不持有任何唤醒锁）→ 唤醒后
+`isStatusBarKeyguard=false`（无锁屏界面）。
 
 只开「免锁屏」、关掉 Smart Lock、不插电的实测日志（2026-12-29 12:42）：
 
