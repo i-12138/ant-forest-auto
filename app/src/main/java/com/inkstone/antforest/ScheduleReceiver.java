@@ -38,6 +38,25 @@ public class ScheduleReceiver extends BroadcastReceiver {
 
         Logs.i("定时任务到点，唤醒屏幕执行");
 
+        // 0) 先决条件检查：未锁屏 + 采集就绪 + 无障碍在 → 直接在广播里启动引擎，
+        //    完全绕开 Activity（Android 10 禁止后台启动 Activity，这是锁屏/后台场景下唯一可靠的路径）
+        boolean startedDirectly = false;
+        try {
+            android.app.KeyguardManager km =
+                    (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            boolean locked = km != null && km.isKeyguardLocked();
+            boolean accReady = ForestAccessibilityService.get() != null;
+            boolean capReady = ScreenCaptureService.isReady();
+            Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + accReady + " 采集=" + capReady);
+            if (!locked && accReady && capReady) {
+                ForestEngine.start(context);
+                Logs.i("已在广播内直接启动引擎（无需界面）");
+                startedDirectly = true;
+            }
+        } catch (Throwable t) {
+            Logs.i("直接启动引擎失败: " + t);
+        }
+
         // 1) 点亮屏幕
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
