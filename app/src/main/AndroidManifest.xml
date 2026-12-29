@@ -40,9 +40,9 @@
             android:name=".LaunchActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:noHistory="true"
+            android:noHistory="false"
             android:showOnLockScreen="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <service
             android:name=".ScreenCaptureService"

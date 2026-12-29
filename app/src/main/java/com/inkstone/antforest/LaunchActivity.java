@@ -43,7 +43,19 @@ public class LaunchActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
-        setContentView(new FrameLayout(this));
+        // 必须有不透明的内容：透明窗口无法承载锁屏密码框
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFF101418);
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText("定时收取准备中…\n请解锁以继续");
+        tv.setTextColor(0xFFE8EAED);
+        tv.setTextSize(18);
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = android.view.Gravity.CENTER;
+        root.addView(tv, lp);
+        setContentView(root);
     }
 
     @Override
