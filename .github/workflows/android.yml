@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,10 +20,31 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # 首次构建时生成固定签名密钥并提交，之后所有构建可覆盖安装（配合自增版本号）
+      - name: Ensure stable signing keystore
+        run: |
+          if [ ! -f app/antforest.jks ]; then
+            keytool -genkeypair -v \
+              -keystore app/antforest.jks \
+              -storepass antforest -keypass antforest \
+              -alias antforest -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AntForestAuto, OU=Inkstone, O=Inkstone, L=Shanghai, C=CN"
+            git config user.email "actions@users.noreply.github.com"
+            git config user.name "github-actions[bot]"
+            git add -f app/antforest.jks
+            git commit -m "chore: add stable signing keystore [skip ci]"
+            git push
+          else
+            echo "keystore already present"
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
+
+      - name: Show version
+        run: echo "versionCode=$((1000 + GITHUB_RUN_NUMBER)) versionName=1.0.${GITHUB_RUN_NUMBER}"
 
       - name: Assemble debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
@@ -28,6 +52,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: app-debug-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
