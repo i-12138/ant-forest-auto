@@ -151,6 +151,41 @@ MediaProjection 的确认弹窗是系统 UI，应用无法绕过，但**本应�
 - 开机后 `ScheduleReceiver` 会调 `NoLock.restoreOnBoot()`：有密码的机器重新拿常亮锁，避免重启后又要解锁。
 - 有密码的机器用常亮锁，屏幕会一直亮（更耗电）；想彻底免锁屏且省电，只能把锁屏密码改成「无」。
 
+### 真机三连踩坑（2026-12-29 POT-AL00 / EMUI 10 实测）
+
+在带锁屏 PIN 的机器上把开关点开/点开一遍，日志依次暴露了三个真问题，都已修掉：
+
+```
+1) 免锁屏：写 Settings.System 失败 java.lang.IllegalArgumentException:
+   You cannot change private secure settings.       ← 旧版写的 Settings.Secure 根本没人读
+2) W ActivityManager: Unable to start service Intent { cmp=.../.KeepAwakeService } U=0: not found
+                                                    ← 常亮锁服务没在 AndroidManifest 里注册
+3) 旧逻辑只写设置、不释放常亮锁，关闭后屏幕照样不熄 → 看起来"开关没反应"
+```
+
+修完后的实测（21:09–21:10）：
+
+| 操作 | `settings get secure lockscreen.disabled` | 常亮锁 | 界面状态 |
+| --- | --- | --- | --- |
+| 点「开」 | 1 | `SCREEN_BRIGHT_WAKE_LOCK 'antforest:keepawake'` 已持有 | 已开启（常亮锁模式）｜常亮锁：运行中 |
+| 点「关」 | 0 | 0 个 antforest 唤醒锁 | 已关闭：锁屏已恢复，唤醒需要输入密码 |
+
+关闭后按电源键熄屏 → 再唤醒：`mWakefulness=Asleep` → `isStatusBarKeyguard=true`（PIN 键盘弹出），
+即"关闭就是恢复密码解锁"确实成立。
+
+### ② 的另一个真机坑：差点点到对话框标题
+
+系统弹窗结构是「标题 TextView + 说明 TextView + DENY/ALLOW 两个 Button」。早期按"文本包含"匹配，
+先命中的是标题 `Allow 森林收割机 to record/project the screen?`（不可点），
+日志写着"已自动点击"但采集始终不就绪。现在要求 **可点击 + 文案 ≤16 字 + 白名单精确匹配 + 排除 DENY/CANCEL**，
+并打印命中的真实按钮文案：
+
+```
+[自动准备] ② 已自动点击系统弹窗按钮「ALLOW」
+采集状态：已就绪
+```
+
+
 
 ## 构建
 
@@ -339,6 +374,10 @@ App 首页「定时收取」区域：
 | 站内活动 | ✅ 点「去看看」进入神奇鱼塘、停留后返回，未跳出支付宝 |
 | 站外活动 | ✅ 淘宝类项目被识别并跳过（早期版本误点曾跳到闲鱼，已修复） |
 | 累计收益 | 约 40 分钟内 1v1 能量 307g → 511g |
+| ① 无障碍自动开启 | ✅ 点「一键自动准备」后 0.3s 写入并连上（`enabled_accessibility_services` 已有本服务） |
+| ② 截图弹窗自动确认 | ✅ 命中按钮「ALLOW」，1s 内 `TYPE_SCREEN_CAPTURE` 会话建立、采集就绪 |
+| 好友收光判定（新规则） | ✅ 21:17 实测：点「一键收」2 次 → 按钮消失 → 点「找能量」→ 仍无「一键收」→ 判定收光并结束（整轮 43s） |
+| 省电取帧 | ✅ 任务结束日志「省电：释放屏幕采集」→ `dumpsys media_projection` 无会话 |
 
 ## 已知限制
 
