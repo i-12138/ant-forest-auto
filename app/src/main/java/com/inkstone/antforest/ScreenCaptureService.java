@@ -311,7 +311,6 @@ public class ScreenCaptureService extends Service {
                 virtualDisplay = null;
             }
             if (reader != null) {
-                reader.setSurface(null);
                 reader.close();
                 reader = null;
             }
