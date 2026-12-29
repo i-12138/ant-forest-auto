@@ -533,7 +533,9 @@ public class ForestEngine implements Runnable {
                 claimed++;
             } else {
                 browsed++;
-                sleep(6000);
+                // 活动页里可能有「抽奖」大按钮（森林寻宝：立即抽奖 / 收下奖励），先帮它点掉
+                drawIfPossible(label);
+                sleep(4000);
                 s.back();
                 sleep(1500);
                 if (!s.isForestPage()) {
@@ -557,8 +559,45 @@ public class ForestEngine implements Runnable {
         sleep(1200);
     }
 
-    /** 打开发放奖励面板（定位失败则用兜底坐标）。 */
-    private boolean openRewardPanel(ForestAccessibilityService s) {
+    /**
+     * 森林寻宝抽奖：底部大按钮在「立即抽奖 → 收下奖励」之间切换，
+     * 收下后回到奖励面板。这里连续点，直到按钮消失或用完次数。
+     */
+    private int drawIfPossible(String tag) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return 0;
+        }
+        int taps = 0;
+        int emptyRounds = 0;
+        for (int i = 0; i < Config.drawTaps && running; i++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp == null) {
+                break;
+            }
+            Point p = Pixels.findDrawButton(bmp, bmp.getWidth(), bmp.getHeight());
+            bmp.recycle();
+            if (p == null) {
+                // 抽奖时页面有动画，单次没识别到不算结束
+                if (++emptyRounds >= 2) {
+                    break;
+                }
+                sleep(1200);
+                continue;
+            }
+            emptyRounds = 0;
+            Logs.i("[抽奖] " + tag + " 点击抽奖按钮 @" + p.x + "," + p.y);
+            s.tap(p.x, p.y);
+            taps++;
+            sleep(2600);
+        }
+        if (taps > 0) {
+            Logs.i("[抽奖] 本次共点击 " + taps + " 次（含收下奖励）");
+        }
+        return taps;
+    }
+
+    /** 打开发放奖励面板（定位失败则用兜底坐标）。 */    private boolean openRewardPanel(ForestAccessibilityService s) {
         if (s == null) {
             return false;
         }

@@ -161,4 +161,21 @@ public final class Pixels {
         Rect target = row.get(2);
         return new Point(target.centerX(), target.centerY());
     }
+
+    /**
+     * 森林寻宝抽奖页底部的大黄按钮（「立即抽奖」/「收下奖励」）中心；没有则返回 null。
+     * 实测 1080 宽下 bbox 约 (285,1582)-(794,1716)：宽 509、高 134、宽高比 3.8。
+     */
+    public static Point findDrawButton(Bitmap bmp, int w, int h) {
+        Rect area = new Rect(0, (int) (h * 0.55), w, (int) (h * 0.82));
+        List<Rect> found = blobs(bmp, area, 32f, 58f, 0.55f, 1.0f, 0.80f, 20000, 3);
+        for (Rect r : found) {
+            if (r.width() > w * 0.28 && r.width() < w * 0.85
+                    && r.height() > h * 0.03 && r.height() < h * 0.10
+                    && r.width() > r.height() * 2.5) {
+                return new Point(r.centerX(), r.centerY());
+            }
+        }
+        return null;
+    }
 }

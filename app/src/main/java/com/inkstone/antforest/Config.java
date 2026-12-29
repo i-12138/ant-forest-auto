@@ -48,6 +48,8 @@ public final class Config {
     public static boolean saveDebugFrames = true;
     /** 一次收取期间保持屏幕点亮的时长（分钟）；结束会立即松开。 */
     public static int screenOnMinutes = 8;
+    /** 单次进入活动页最多点几次抽奖大按钮（点两次 = 抽一次 + 收下奖励）。 */
+    public static int drawTaps = 8;
 
     public static EnergyBallDetector.Params ballParams() {
         EnergyBallDetector.Params p = new EnergyBallDetector.Params();
