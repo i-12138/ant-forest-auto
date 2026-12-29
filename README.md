@@ -334,6 +334,56 @@ B 路已经把背光这块大头压掉了，但面板仍通电。要把耗电降
 是让常亮锁只在「到点前 N 分钟 → 任务结束」这段窗口内持有（其余时间正常锁屏）。
 这一步不依赖任何 hack，需要的话可以再加一个开关。
 
+## 真锁屏 + 到点自动输 PIN 解锁（1.0.56，最省电）
+
+前两种「免锁屏」都是让屏幕别锁上；这一种反过来：**平时就和普通手机一样真锁屏**（屏幕正常熄灭、
+耗电和待机一致），到点那一刻由无障碍服务把 PIN 打进锁屏键盘，解完自动跑，跑完再锁回去。
+
+### 为什么不伪造距离传感器
+
+`PROXIMITY_SCREEN_OFF_WAKE_LOCK` 的判定值由 **system_server 自己**订阅 sensorservice 得到。
+
+```
+0x00000004) proximity-tmd3702 | ams | type: android.sensor.proximity(8)
+21:11:08  pid=1598 uid=1000  package=huawei.com.android.server.policy.HwScreenOnProximityLock
+21:33:23  pid=1598 uid=1000  package=com.android.server.display.AutomaticBrightnessController
+cmd sensorservice  →  只有 get-uid-state / set-uid-state，没有 inject
+```
+
+App 侧没有注入 API，连 shell 也没有入口，要伪造只能 root 改 HAL。所以走「真解锁」这条合法路径。
+
+### 实现
+
+`KeyguardUnlock`：点亮屏幕 → 若停在「滑动解锁」先上滑 → 在锁屏键盘上逐位点击 PIN
+（同屏多个同数字节点时取最靠下的键盘键）→ 校验 `isKeyguardLocked()`，失败最多重试 3 次。
+
+- `ScheduleReceiver` 到点先尝试自动解锁，成功则后台直启引擎（完全不碰界面），失败才退回唤醒界面；
+- `ForestEngine` 收尾时若该模式开启，调用 `GLOBAL_ACTION_LOCK_SCREEN` 把屏幕锁回去；
+- 界面：PIN 输入框 + 保存/清除 + 「到点自动解锁」开关 + 「测试：锁屏 → 5 秒后自动解锁」；
+- 开启该模式时会自动关掉免锁屏（常亮锁），两者互斥。
+
+### 真机自测日志（2026-12-29 21:45，POT-AL00）
+
+```
+21:45:11  自测：先锁屏
+21:45:16  [自动解锁] 已点亮屏幕
+21:45:16  [自动解锁] 没看到 PIN 键盘，上滑一次
+21:45:19  [自动解锁] 已输入 PIN（第 1 次），等待校验
+21:45:20  [自动解锁] 解锁成功
+21:45:20  [自动解锁] 自测结果：成功解锁
+```
+
+PC 侧同步采样 `dumpsys window`：T+3s / T+6s `isStatusBarKeyguard=true`，T+9s 起 `false` ——
+从锁屏到解锁约 9 秒（含 5 秒等待），一次输入即成功。
+
+### 安全与边界
+
+- PIN 只存本机 `SharedPreferences`，`manifest` 已改 `allowBackup="false"`（不进云备份），界面可一键清除；
+  建议把它设成**这台手机专用的锁屏 PIN**（不要和支付密码、华为账号密码相同）。
+- 只支持**数字 PIN**；图案解锁、混合密码不支持。
+- 依赖无障碍服务（手势注入）；锁屏键盘的控件文案随 ROM 变化，个别机型可能需要微调。
+
+
 
 
 ## 使用
