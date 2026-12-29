@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">森林收割机</string>
+    <string name="acc_label">森林收割机 · 自动收能量</string>
+    <string name="acc_desc">用于自动识别并点击蚂蚁森林页面的能量球。仅在本机运行，不联网、不上传任何数据。</string>
+</resources>
