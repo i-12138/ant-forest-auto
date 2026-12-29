@@ -2,12 +2,8 @@ package com.inkstone.antforest;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
-import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
-import android.hardware.HardwareBuffer;
-import android.os.Build;
-import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -18,13 +14,10 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 无障碍服务：负责截图、注入手势、遍历控件树。
- * 所有自动化动作都通过这里落地，方便统一限速与打日志。
+ * 无障碍服务：注入手势 + 遍历控件树 + 页面判断。
+ * 截图不在这里做（Android 10 没有无障碍截图 API），见 ScreenCaptureService。
  */
 public class ForestAccessibilityService extends AccessibilityService {
 
@@ -50,7 +43,6 @@ public class ForestAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // 不需要事件流，靠截图与主动遍历
     }
 
     @Override
@@ -91,57 +83,16 @@ public class ForestAccessibilityService extends AccessibilityService {
         }
     }
 
-    // ---------------------------------------------------------------- 截图
+    public boolean back() {
+        return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
 
-    public Bitmap screenshot() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Logs.i("系统版本低于 Android 11，无法使用无障碍截图");
-            return null;
-        }
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<Bitmap> ref = new AtomicReference<>();
-        try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(),
-                    new TakeScreenshotCallback() {
-                        @Override
-                        public void onSuccess(ScreenshotResult result) {
-                            HardwareBuffer buffer = result.getHardwareBuffer();
-                            try {
-                                Bitmap hw = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                                if (hw != null) {
-                                    ref.set(hw.copy(Bitmap.Config.ARGB_8888, false));
-                                }
-                            } catch (Throwable t) {
-                                Logs.i("截图转换失败: " + t);
-                            } finally {
-                                if (buffer != null) {
-                                    buffer.close();
-                                }
-                                latch.countDown();
-                            }
-                        }
-
-                        @Override
-                        public void onFailure(int errorCode) {
-                            Logs.i("截图失败 errorCode=" + errorCode);
-                            latch.countDown();
-                        }
-                    });
-        } catch (Throwable t) {
-            Logs.i("takeScreenshot 异常: " + t);
-            return null;
-        }
-        try {
-            latch.await(4000, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        return ref.get();
+    public boolean home() {
+        return performGlobalAction(GLOBAL_ACTION_HOME);
     }
 
     // ---------------------------------------------------------------- 控件树
 
-    /** 收集所有窗口的根节点（含弹窗）。 */
     public List<AccessibilityNodeInfo> roots() {
         List<AccessibilityNodeInfo> out = new ArrayList<>();
         try {
@@ -164,7 +115,6 @@ public class ForestAccessibilityService extends AccessibilityService {
         return out;
     }
 
-    /** 深度优先遍历，收集所有带文本/描述的节点。 */
     public List<AccessibilityNodeInfo> textNodes() {
         List<AccessibilityNodeInfo> out = new ArrayList<>();
         for (AccessibilityNodeInfo root : roots()) {
@@ -191,14 +141,51 @@ public class ForestAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static String label(AccessibilityNodeInfo node) {
+    public static String label(AccessibilityNodeInfo node) {
         CharSequence t = node.getText();
         CharSequence d = node.getContentDescription();
         String s = (t == null ? "" : t.toString()) + " " + (d == null ? "" : d.toString());
         return s.trim();
     }
 
-    /** 按关键字找可点击节点（含向上找可点击父节点）。 */
+    /** 当前前台包名。 */
+    public String activePackage() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                return root.getPackageName().toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    public boolean isAlipayForeground() {
+        String p = activePackage();
+        return p.contains("Alipay");
+    }
+
+    /** 返回包含 "Ant Forest" 的标题文本，找不到返回 null。 */
+    public String forestTitle() {
+        for (AccessibilityNodeInfo n : textNodes()) {
+            String s = label(n);
+            if (s.contains("Ant Forest")) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    public boolean isForestPage() {
+        return forestTitle() != null && isAlipayForeground();
+    }
+
+    /** 是否在某位好友的森林里（标题形如 "xxx's Ant Forest"）。 */
+    public boolean isFriendForest() {
+        String t = forestTitle();
+        return t != null && t.contains("'s Ant Forest");
+    }
+
     public List<AccessibilityNodeInfo> findClickable(String... keywords) {
         List<AccessibilityNodeInfo> found = new ArrayList<>();
         for (AccessibilityNodeInfo node : textNodes()) {
@@ -227,13 +214,11 @@ public class ForestAccessibilityService extends AccessibilityService {
             }
             cur = cur.getParent();
         }
-        // 不可点击但有有效坐标：返回自身，调用方用坐标点击
         Rect r = new Rect();
         node.getBoundsInScreen(r);
         return r.width() > 0 && r.height() > 0 ? node : null;
     }
 
-    /** 点击节点：优先 ACTION_CLICK，失败则按坐标手势点击。 */
     public boolean click(AccessibilityNodeInfo node) {
         if (node == null) {
             return false;
@@ -249,7 +234,6 @@ public class ForestAccessibilityService extends AccessibilityService {
         return tap(r.centerX(), r.centerY());
     }
 
-    /** 找到并点击第一个匹配关键字的节点。 */
     public boolean clickFirst(String... keywords) {
         List<AccessibilityNodeInfo> list = findClickable(keywords);
         if (list.isEmpty()) {
@@ -259,11 +243,12 @@ public class ForestAccessibilityService extends AccessibilityService {
         Rect r = new Rect();
         node.getBoundsInScreen(r);
         boolean ok = click(node);
-        Logs.i("点击「" + label(node) + "」" + (ok ? "成功" : "失败") + " @ " + r.centerX() + "," + r.centerY());
+        Logs.i("点击「" + label(node) + "」" + (ok ? "成功" : "失败")
+                + " @" + r.centerX() + "," + r.centerY());
         return ok;
     }
 
-    /** 把当前界面控件树导出到应用私有目录 tree.txt（可用 adb run-as 拉取）。 */
+    /** 导出控件树到 files/tree.txt。 */
     public String dumpTree() {
         StringBuilder sb = new StringBuilder();
         sb.append("screen=").append(getResources().getDisplayMetrics().widthPixels)
@@ -301,10 +286,18 @@ public class ForestAccessibilityService extends AccessibilityService {
             sb.append(node.getClassName()).append(' ');
             sb.append('[').append(r.left).append(',').append(r.top).append("][")
                     .append(r.right).append(',').append(r.bottom).append("] ");
-            if (node.isClickable()) sb.append("clickable ");
-            if (t != null && t.length() > 0) sb.append("text=\"").append(t).append("\" ");
-            if (d != null && d.length() > 0) sb.append("desc=\"").append(d).append("\" ");
-            if (id != null) sb.append("id=").append(id);
+            if (node.isClickable()) {
+                sb.append("clickable ");
+            }
+            if (t != null && t.length() > 0) {
+                sb.append("text=\"").append(t).append("\" ");
+            }
+            if (d != null && d.length() > 0) {
+                sb.append("desc=\"").append(d).append("\" ");
+            }
+            if (id != null) {
+                sb.append("id=").append(id);
+            }
             sb.append('\n');
         }
         int n = node.getChildCount();
