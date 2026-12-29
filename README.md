@@ -63,3 +63,23 @@ adb logcat -s AntForest:I          # 运行日志
 adb shell ls /sdcard/Android/data/com.inkstone.antforest/files/frames/   # 调试帧
 adb shell cat /sdcard/Android/data/com.inkstone.antforest/files/tree.txt # 控件树（需先点按钮导出）
 ```
+
+## 真机验证记录（HUAWEI POT-AL00，Android 10，1080×2340）
+
+| 项目 | 结果 |
+| --- | --- |
+| 深链打开蚂蚁森林 | ✅ 1 次调用即进入 |
+| 好友能量收取 | ✅ 单轮 15 位好友、12 位有能量入账；1v1 能量 307g → 366g |
+| 一键收状态判断 | ✅ 收完后按钮自动消失，识别为「无可收」并切换下一位 |
+| 每日奖励「领取」 | ✅ 点击后变「已领取」，1v1 能量 366g → 371g（+5g） |
+| 站内活动 | ✅ 点「去看看」进入神奇鱼塘、停留后返回，未跳出支付宝 |
+| 站外活动 | ✅ 淘宝类项目被识别并跳过（早期版本误点曾跳到闲鱼，已修复） |
+| 累计收益 | 约 40 分钟内 1v1 能量 307g → 511g |
+
+## 已知限制
+
+- 锁屏状态下 MediaProjection 无法取帧，需保持亮屏（可配合 `adb shell svc power stayon usb`）。
+- 手机重启后需重新授权截图权限。
+- 活动面板每行按钮文案相同（如多个「立即领取」），去重依赖「文案 + 行位置」。
+- 若某天自己森林与好友都没有成熟能量，本轮会快速结束（日志显示可用 0），属正常。
+

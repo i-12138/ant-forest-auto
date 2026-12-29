@@ -423,11 +423,13 @@ public class ForestEngine implements Runnable {
         // 统一处理：点「领取 / 立即领取 / 去看看 / 逛一逛 / 去参与」，点完 1.6 秒判断是否跳出支付宝：
         // 跳出 = 站外活动，立即返回并永久跳过；没跳出 = 站内活动，停留取奖励。
         java.util.Set<String> skipped = new java.util.HashSet<>();
+        java.util.Set<String> handled = new java.util.HashSet<>();
         int claimed = 0;
         int browsed = 0;
         for (int i = 0; i < 8 && running; i++) {
             AccessibilityNodeInfo picked = null;
             String label = null;
+            String key = null;
             for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "去抽奖")) {
                 String l = ForestAccessibilityService.label(n);
                 if (l.contains("已领取") || l.contains("淘宝") || skipped.contains(l)) {
@@ -436,14 +438,23 @@ public class ForestEngine implements Runnable {
                 if (!Config.browseTasks && !l.contains("领取")) {
                     continue; // 关闭活动任务时只领每日奖励
                 }
+                Rect rr = new Rect();
+                n.getBoundsInScreen(rr);
+                // 同一行（按纵向位置分桶）只处理一次，避免重复点同一项
+                String k = l + "#" + (rr.centerY() / 60);
+                if (handled.contains(k)) {
+                    continue;
+                }
                 picked = n;
                 label = l;
+                key = k;
                 break;
             }
             if (picked == null) {
                 Logs.i("没有更多可处理的奖励项");
                 break;
             }
+            handled.add(key);
             Rect r = new Rect();
             picked.getBoundsInScreen(r);
             Logs.i("点奖励项：" + label + " @" + r.centerX() + "," + r.centerY());
