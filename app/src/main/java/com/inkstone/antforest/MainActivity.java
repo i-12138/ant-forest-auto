@@ -205,6 +205,13 @@ public class MainActivity extends Activity implements Logs.Sink {
         });
         root.addView(cbSched);
 
+        // 复现"锁屏 + 支付宝已关闭"的定时场景：走与真实定时完全相同的广播路径
+        root.addView(button("测试：3 分钟后触发一次（模拟定时）", v -> {
+            Scheduler.scheduleOnce(this, 3 * 60 * 1000L);
+            toast("已安排 3 分钟后触发；可先把支付宝划掉、按电源键锁屏，观察它能否自己跑起来");
+            render();
+        }));
+
         // ---------------- 到点自动解锁（本应用唯一的解锁方式） ----------------
         TextView secUnlock = new TextView(this);
         secUnlock.setText("到点自动解锁（保持真锁屏，最省电）");

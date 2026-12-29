@@ -70,6 +70,29 @@ public final class Scheduler {
                 + " + 随机 " + delay + " 分钟）");
     }
 
+    /**
+     * 调试用：delayMs 之后触发一次，走的还是 {@link ScheduleReceiver#ACTION_RUN} 这条真实链路，
+     * 用来复现「锁屏 + 支付宝已关闭」的定时场景。
+     */
+    public static void scheduleOnce(Context c, long delayMs) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return;
+        }
+        long at = System.currentTimeMillis() + Math.max(1000L, delayMs);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c));
+            } else {
+                am.setExact(AlarmManager.RTC_WAKEUP, at, pending(c));
+            }
+            Prefs.setNextTrigger(c, at);
+            Logs.i("已安排一次性触发：" + format(at) + "（" + (delayMs / 1000) + " 秒后，模拟定时）");
+        } catch (Throwable t) {
+            Logs.i("安排一次性触发失败: " + t);
+        }
+    }
+
     public static void cancel(Context c) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am != null) {
