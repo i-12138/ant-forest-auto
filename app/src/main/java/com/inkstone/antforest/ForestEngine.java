@@ -453,12 +453,16 @@ public class ForestEngine implements Runnable {
         }
         // 「领奖励」只在"自己的"森林里有，先回到自己的森林
         if (!ensureOwnForest()) {
-            Logs.i("回不到自己的森林，跳过领奖励");
-            return;
+            // 无障碍树有时读不到标题（服务被短暂解绑），但这不该挡住奖励环节：
+            // 直接重新打开森林、按坐标点「领奖励」圆钮，面板能开就继续。
+            Logs.i("标题识别失败，重新打开森林后直接按坐标尝试打开奖励面板");
+            openForest();
+            sleep(10000);
         }
         boolean opened = openRewardPanel(s);
         saveFrame("10_reward_panel");
         if (!opened) {
+            Logs.i("奖励面板没打开，跳过奖励环节");
             return;
         }
 
