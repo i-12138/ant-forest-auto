@@ -446,27 +446,42 @@ public class ForestEngine implements Runnable {
     }
 
     /**
-     * 确认还在森林页；一旦被带离（例如误入「森林寻宝」等活动页），先回退，
-     * 回不去再重开森林。返回 false 表示确实回不到森林页。
+     * 确认还在森林页。
+     *
+     * 判定要容忍无障碍树抖动：`forestTitle()` 读不到时返回 null（服务被系统短暂解绑就会出现），
+     * 早期把它当成"已离开森林"直接按返回，结果把人踢到支付宝首页甚至活动页
+     * —— 这正是"收好友能量却跑到森林寻宝"的根源之一。现在只有**明确证据**才回退：
+     *   1) 当前不是支付宝 → 返回；
+     *   2) 标题存在且不含 "Ant Forest" → 返回；
+     *   3) 标题读不到 → 多读几次，仍读不到就按"还在森林"处理，绝不按返回。
      */
     private boolean ensureForestPage(String where) {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
-        if (s.isForestPage()) {
-            return true;
+        String pkg = s.activePackage();
+        if (!pkg.contains("Alipay")) {
+            Logs.i("[" + where + "] 已跳出支付宝（" + pkg + "），返回");
+            s.back();
+            sleep(1500);
+            return s.isForestPage() || ensureForest();
         }
-        Logs.i("[" + where + "] 已离开森林页（" + s.activePackage()
-                + " / 标题：" + s.forestTitle() + "），回退");
-        s.back();
-        sleep(1500);
-        if (s.isForestPage()) {
-            return true;
+        for (int i = 0; i < 3; i++) {
+            String t = s.forestTitle();
+            if (t != null) {
+                if (t.contains("Ant Forest")) {
+                    return true;
+                }
+                Logs.i("[" + where + "] 标题不是蚂蚁森林（" + t + "），返回");
+                s.back();
+                sleep(1500);
+                return s.isForestPage() || ensureForest();
+            }
+            sleep(500);
         }
-        s.back();
-        sleep(1500);
-        return ensureForest();
+        Logs.i("[" + where + "] 标题读不到（无障碍抖动），按仍在森林页处理，不回退");
+        return true;
     }
 
     /** 反复点「一键收」直到按钮消失（连续两帧都找不到才算消失）。返回点击次数。 */
@@ -537,7 +552,7 @@ public class ForestEngine implements Runnable {
      * 旧版定位失败时用固定坐标 (936,1572) 兜底，那个位置在部分页面上正好是
      * 「森林寻宝」等活动入口，于是"收好友能量"会莫名其妙跳到寻宝页 —— 这里彻底去掉盲点。
      *
-     * @return true 表示已经发起点击并切到了好友森林
+     * @return true 表示点击已经发出去（是否真的切到下一位好友，由调用方的 waitOneKeyAppear 判定）
      */
     private boolean clickFindEnergy() {
         ForestAccessibilityService s = svc();
@@ -548,6 +563,7 @@ public class ForestEngine implements Runnable {
             Logs.i("不在森林页，放弃点「找能量」");
             return false;
         }
+        boolean tapped = false;
         int tries = Math.max(1, Config.findEnergyTries);
         for (int attempt = 1; attempt <= tries && running; attempt++) {
             Point p = null;
@@ -573,6 +589,7 @@ public class ForestEngine implements Runnable {
                 Logs.i("「找能量」手势下发失败");
                 continue;
             }
+            tapped = true;
             for (int w = 0; w < 5 && running; w++) {
                 sleep(900);
                 if (s.isFriendForest() || findOneKey() != null) {
@@ -582,14 +599,14 @@ public class ForestEngine implements Runnable {
             }
             Logs.i("第" + attempt + "次点「找能量」后页面未切换（标题：" + s.forestTitle() + "）");
             if (!ensureForestPage("找能量·点击后")) {
-                return false;
+                return tapped;
             }
             if (s.dismissPopups()) {
                 Logs.i("已关闭挡路弹窗，再试一次");
                 sleep(1200);
             }
         }
-        return false;
+        return tapped;
     }
 
     // ------------------------------------------------------------ 领奖励
