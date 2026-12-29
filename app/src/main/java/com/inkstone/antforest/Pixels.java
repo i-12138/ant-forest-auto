@@ -2,17 +2,90 @@ package com.inkstone.antforest;
 
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.graphics.Rect;
 
-/** 像素/颜色小工具，用于判断按钮状态。 */
+import java.util.ArrayList;
+import java.util.List;
+
+/** 像素/颜色工具：按颜色找按钮、判断按钮状态。 */
 public final class Pixels {
 
     private Pixels() {
     }
 
-    /** 在 bitmap 的 rect 内统计满足 HSV 条件的像素占比。 */
-    public static float ratio(Bitmap bmp, Rect rect, float hueMin, float hueMax,
-                              float satMin, float valMin) {
+    /** 在区域里按 HSV 条件找出所有连通块，按面积从大到小返回其外接矩形。 */
+    public static List<Rect> blobs(Bitmap bmp, Rect area,
+                                   float hueMin, float hueMax, float satMin, float valMin,
+                                   int minAreaPx, int step) {
+        List<Rect> out = new ArrayList<>();
+        if (bmp == null) {
+            return out;
+        }
+        int x0 = Math.max(0, area.left);
+        int y0 = Math.max(0, area.top);
+        int x1 = Math.min(bmp.getWidth(), area.right);
+        int y1 = Math.min(bmp.getHeight(), area.bottom);
+        if (x1 <= x0 || y1 <= y0) {
+            return out;
+        }
+        int st = Math.max(1, step);
+        int sw = (x1 - x0) / st;
+        int sh = (y1 - y0) / st;
+        if (sw <= 2 || sh <= 2) {
+            return out;
+        }
+        boolean[] mask = new boolean[sw * sh];
+        float[] hsv = new float[3];
+        for (int j = 0; j < sh; j++) {
+            for (int i = 0; i < sw; i++) {
+                int c = bmp.getPixel(x0 + i * st, y0 + j * st);
+                Color.colorToHSV(c, hsv);
+                if (hsv[0] >= hueMin && hsv[0] <= hueMax
+                        && hsv[1] >= satMin && hsv[2] >= valMin) {
+                    mask[j * sw + i] = true;
+                }
+            }
+        }
+        int minCells = Math.max(4, minAreaPx / (st * st));
+        boolean[] seen = new boolean[mask.length];
+        int[] queue = new int[mask.length];
+        for (int i = 0; i < mask.length; i++) {
+            if (!mask[i] || seen[i]) {
+                continue;
+            }
+            int head = 0;
+            int tail = 1;
+            queue[0] = i;
+            seen[i] = true;
+            int count = 0;
+            int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
+            while (head < tail) {
+                int idx = queue[head++];
+                int y = idx / sw;
+                int x = idx - y * sw;
+                count++;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                if (x > 0 && mask[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = true; queue[tail++] = idx - 1; }
+                if (x + 1 < sw && mask[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = true; queue[tail++] = idx + 1; }
+                if (y > 0 && mask[idx - sw] && !seen[idx - sw]) { seen[idx - sw] = true; queue[tail++] = idx - sw; }
+                if (y + 1 < sh && mask[idx + sw] && !seen[idx + sw]) { seen[idx + sw] = true; queue[tail++] = idx + sw; }
+            }
+            if (count >= minCells) {
+                out.add(new Rect(x0 + minX * st, y0 + minY * st,
+                        x0 + (maxX + 1) * st, y0 + (maxY + 1) * st));
+            }
+        }
+        out.sort((a, b) -> Integer.compare(b.width() * b.height(), a.width() * a.height()));
+        return out;
+    }
+
+    /** 区域里某颜色的占比（0~1），用于判断按钮是否处于可点状态。 */
+    public static float ratio(Bitmap bmp, Rect rect,
+                              float hueMin, float hueMax, float satMin, float valMin) {
         if (bmp == null) {
             return 0f;
         }
@@ -28,10 +101,10 @@ public final class Pixels {
         float[] hsv = new float[3];
         for (int y = top; y < bottom; y += 2) {
             for (int x = left; x < right; x += 2) {
-                int c = bmp.getPixel(x, y);
-                Color.colorToHSV(c, hsv);
+                Color.colorToHSV(bmp.getPixel(x, y), hsv);
                 total++;
-                if (hsv[0] >= hueMin && hsv[0] <= hueMax && hsv[1] >= satMin && hsv[2] >= valMin) {
+                if (hsv[0] >= hueMin && hsv[0] <= hueMax
+                        && hsv[1] >= satMin && hsv[2] >= valMin) {
                     hit++;
                 }
             }
@@ -39,19 +112,52 @@ public final class Pixels {
         return total == 0 ? 0f : (float) hit / total;
     }
 
-    /** 「一键收」按钮是否处于可点的亮黄色状态。 */
-    public static boolean isOneKeyCollectActive(Bitmap bmp, int cx, int cy, float scale) {
-        int halfW = (int) (110 * scale);
-        int halfH = (int) (28 * scale);
-        Rect r = new Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
-        return ratio(bmp, r, 36f, 62f, 0.55f, 0.85f) > 0.35f;
+    /** 橙色「找能量」药丸中心；找不到返回 null。 */
+    public static Point findEnergyButton(Bitmap bmp, int w, int h) {
+        Rect area = new Rect((int) (w * 0.55), (int) (h * 0.58), w, (int) (h * 0.76));
+        List<Rect> found = blobs(bmp, area, 12f, 42f, 0.55f, 0.65f, 6000, 3);
+        if (found.isEmpty()) {
+            return null;
+        }
+        Rect r = found.get(0);
+        if (r.width() < r.height() * 2) {
+            return null;
+        }
+        return new Point(r.centerX(), r.centerY());
     }
 
-    /** 「找能量」药丸是否在（橙色）。 */
-    public static boolean isFindEnergyPresent(Bitmap bmp, int cx, int cy, float scale) {
-        int halfW = (int) (100 * scale);
-        int halfH = (int) (30 * scale);
-        Rect r = new Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
-        return ratio(bmp, r, 12f, 40f, 0.60f, 0.70f) > 0.25f;
+    /** 亮黄色「一键收」按钮中心；不存在（已收完）返回 null。 */
+    public static Point findOneKeyButton(Bitmap bmp, int w, int h) {
+        Rect area = new Rect((int) (w * 0.20), (int) (h * 0.52), (int) (w * 0.80), (int) (h * 0.66));
+        List<Rect> found = blobs(bmp, area, 36f, 62f, 0.55f, 0.85f, 6000, 3);
+        if (found.isEmpty()) {
+            return null;
+        }
+        Rect r = found.get(0);
+        if (r.width() < r.height() * 1.6) {
+            return null;
+        }
+        return new Point(r.centerX(), r.centerY());
+    }
+
+    /** 底部左侧第三个白色圆钮（领奖励）中心；找不到返回 null。 */
+    public static Point findRewardIcon(Bitmap bmp, int w, int h) {
+        Rect area = new Rect(0, (int) (h * 0.60), (int) (w * 0.55), (int) (h * 0.75));
+        List<Rect> circles = blobs(bmp, area, 0f, 360f, 0f, 0.20f, 0.85f, 1500, 2);
+        if (circles.size() < 3) {
+            return null;
+        }
+        List<Rect> row = new ArrayList<>();
+        for (Rect r : circles) {
+            if (r.width() > 60 && r.width() < 220 && r.height() > 60 && r.height() < 220) {
+                row.add(r);
+            }
+        }
+        if (row.size() < 3) {
+            return null;
+        }
+        row.sort((a, b) -> Integer.compare(a.centerX(), b.centerX()));
+        Rect target = row.get(2);
+        return new Point(target.centerX(), target.centerY());
     }
 }

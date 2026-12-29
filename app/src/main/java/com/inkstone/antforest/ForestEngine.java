@@ -3,25 +3,27 @@ package com.inkstone.antforest;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 自动化主流程（真机实测流程）：
+ * 自动化主流程（真机实测）：
  *  1. alipays:// 深链打开蚂蚁森林
- *  2. 自己森林：截图找亮绿能量球 → 逐个点击（带"被带离页面"守卫）
- *  3. 好友森林：点「找能量」进入 → 反复点「一键收」（无可收时按钮消失）→ 再「找能量」
- *  4. 领奖励：点底部「领奖励」→ 点「领取」→ 可选做「去看看/逛一逛」任务
+ *  2. 自己森林：截图找亮绿能量球 → 逐个点击（被带离页面时自动回退并拉黑该位置）
+ *  3. 好友森林：颜色定位「找能量」→ 反复点「一键收」（收完按钮自动消失）→ 再「找能量」
+ *  4. 领奖励：颜色定位底部「领奖励」圆钮 → 点「领取」→ 可选做「去看看/逛一逛」任务
  */
 public class ForestEngine implements Runnable {
 
     private static volatile boolean running = false;
-    private static Thread thread;
 
     public static boolean isRunning() {
         return running;
@@ -37,13 +39,13 @@ public class ForestEngine implements Runnable {
             return;
         }
         if (!ScreenCaptureService.isReady()) {
-            Logs.i("还没有截屏帧，请先在 App 里点「授权截图」并等 2 秒");
+            Logs.i("还没有截屏帧，请先点「授权截图」并等 2 秒");
             return;
         }
         running = true;
-        thread = new Thread(new ForestEngine(ctx.getApplicationContext()), "forest-engine");
-        thread.setDaemon(true);
-        thread.start();
+        Thread t = new Thread(new ForestEngine(ctx.getApplicationContext()), "forest-engine");
+        t.setDaemon(true);
+        t.start();
     }
 
     public static void stop() {
@@ -70,14 +72,6 @@ public class ForestEngine implements Runnable {
         return ForestAccessibilityService.get();
     }
 
-    private int x(int base) {
-        return Math.round(base * scaleX);
-    }
-
-    private int y(int base) {
-        return Math.round(base * scaleY);
-    }
-
     @Override
     public void run() {
         long t0 = System.currentTimeMillis();
@@ -89,6 +83,7 @@ public class ForestEngine implements Runnable {
             }
             sleep(9000);
             ensureForest();
+            saveFrame("01_forest");
 
             collectOwnForest();
 
@@ -107,7 +102,7 @@ public class ForestEngine implements Runnable {
         }
     }
 
-    // ------------------------------------------------------------ 基础动作
+    // ------------------------------------------------------------ 基础
 
     private boolean openForest() {
         try {
@@ -134,7 +129,6 @@ public class ForestEngine implements Runnable {
         return false;
     }
 
-    /** 确保停留在蚂蚁森林页；被带离则回退，必要时重新深链打开。 */
     private boolean ensureForest() {
         ForestAccessibilityService s = svc();
         if (s == null) {
@@ -162,6 +156,34 @@ public class ForestEngine implements Runnable {
                 Thread.currentThread().interrupt();
                 return;
             }
+        }
+    }
+
+    /** 存一帧到外部私有目录，便于事后核对识别效果。 */
+    private void saveFrame(String tag) {
+        if (!Config.saveDebugFrames) {
+            return;
+        }
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return;
+        }
+        try {
+            File dir = ctx.getExternalFilesDir("frames");
+            if (dir == null) {
+                return;
+            }
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File f = new File(dir, tag + "_" + System.currentTimeMillis() + ".png");
+            FileOutputStream fos = new FileOutputStream(f);
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, fos);
+            fos.close();
+            Logs.i("存帧 " + f.getName());
+        } catch (Throwable ignored) {
+        } finally {
+            bmp.recycle();
         }
     }
 
@@ -194,7 +216,7 @@ public class ForestEngine implements Runnable {
                     usable.add(b);
                 }
             }
-            Logs.i("[自己] 第" + round + "轮：识别 " + balls.size() + " 个候选，可用 " + usable.size());
+            Logs.i("[自己] 第" + round + "轮：候选 " + balls.size() + "，可用 " + usable.size());
             if (usable.isEmpty()) {
                 emptyRounds++;
                 if (emptyRounds >= 2) {
@@ -213,8 +235,8 @@ public class ForestEngine implements Runnable {
                 ballTaps++;
                 sleep(Config.tapIntervalMs + 150);
                 if (!s.isForestPage()) {
-                    Logs.i("[自己] 被带离森林页，记录该位置并返回");
-                    blockedAreas.add(new Rect(b.x - 80, b.y - 80, b.x + 80, b.y + 80));
+                    Logs.i("[自己] 被带离森林页，拉黑该位置并回退");
+                    blockedAreas.add(new Rect(b.x - 90, b.y - 90, b.x + 90, b.y + 90));
                     if (!ensureForest()) {
                         return;
                     }
@@ -226,23 +248,23 @@ public class ForestEngine implements Runnable {
         Logs.i("[自己] 收能量结束");
     }
 
-    /** 顶部 HUD、右侧功能钮、底部按钮带等固定 UI 区域，避免误点。 */
+    /** 排除固定 UI（HUD、Protect 徽章、领奖/排行榜、左侧小窗、底部按钮带）。 */
     private boolean isExcludedUiArea(int px, int py) {
         int bx = Math.round(px / scaleX);
         int by = Math.round(py / scaleY);
-        if (by < 420 && bx > 640) {
-            return true; // 右上 Protect 叶子
+        if (by < 400) {
+            return true; // 顶部标题 + 头像 + Protect 上沿
         }
-        if (bx > 840 && by > 760 && by < 920) {
-            return true; // 右侧「领奖」礼盒
+        if (bx > 850 && by < 620) {
+            return true; // 右上 Protect 叶子 / 1t 徽章
         }
-        if (bx < 165 && by > 1000 && by < 1170) {
+        if (bx > 820 && by > 700 && by < 1000) {
+            return true; // 右侧 领奖 + 排行榜
+        }
+        if (bx < 180 && by > 980 && by < 1180) {
             return true; // 左侧 0g 小窗
         }
-        if (by >= Config.bottomBarTop) {
-            return true; // 底部三个圆钮 + 找能量
-        }
-        return false;
+        return by >= 1460;   // 底部按钮带（消息/背包/领奖励/找能量）
     }
 
     private boolean isBlocked(int px, int py) {
@@ -254,18 +276,17 @@ public class ForestEngine implements Runnable {
         return false;
     }
 
-    // ------------------------------------------------------------ 好友森林
+    // ------------------------------------------------------------ 好友
 
     private void collectFriends() {
-        if (!ensureForest()) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
             return;
         }
-        if (!tapFindEnergy()) {
-            Logs.i("没找到「找能量」入口，跳过好友收取");
+        if (!enterFriendForest()) {
+            Logs.i("无法进入好友森林，跳过好友收取");
             return;
         }
-        sleep(5500);
-
         int friendsWithEnergy = 0;
         int emptyStreak = 0;
         for (int i = 1; i <= Config.friendRounds && running; i++) {
@@ -275,8 +296,9 @@ public class ForestEngine implements Runnable {
                 emptyStreak = 0;
             } else {
                 emptyStreak++;
-                Logs.i("[好友" + i + "] 没有可收能量");
+                Logs.i("[好友" + i + "] 无可收能量（标题：" + s.forestTitle() + "）");
             }
+            saveFrame("friend" + i + "_done");
             if (emptyStreak >= 3) {
                 Logs.i("连续 3 位好友无可收能量，结束好友收取");
                 break;
@@ -284,37 +306,47 @@ public class ForestEngine implements Runnable {
             if (i == Config.friendRounds) {
                 break;
             }
-            if (!tapFindEnergy()) {
-                Logs.i("「找能量」不见了，结束好友收取");
+            if (!enterFriendForest()) {
+                Logs.i("「找能量」不可用，结束好友收取");
                 break;
             }
-            sleep(4500);
         }
         Logs.i("好友收取结束：有能量的好友 " + friendsWithEnergy + " 位");
         ensureForest();
     }
 
-    /** 点「找能量」；优先用坐标（元素在画布上，控件树里没有）。 */
-    private boolean tapFindEnergy() {
+    /** 点「找能量」并确认进入了某位好友的森林。 */
+    private boolean enterFriendForest() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
-        Bitmap bmp = ScreenCaptureService.grab();
-        boolean present = bmp != null && Pixels.isFindEnergyPresent(bmp, x(Config.findEnergyX), y(Config.findEnergyY), scaleX);
-        if (bmp != null) {
+        for (int attempt = 1; attempt <= 2 && running; attempt++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp == null) {
+                return false;
+            }
+            Point p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
             bmp.recycle();
+            if (p == null) {
+                p = new Point(Math.round(Config.findEnergyX * scaleX), Math.round(Config.findEnergyY * scaleY));
+                Logs.i("没定位到「找能量」，用兜底坐标 " + p.x + "," + p.y);
+            } else {
+                Logs.i("定位到「找能量」@" + p.x + "," + p.y);
+            }
+            s.tap(p.x, p.y);
+            for (int w = 0; w < 6 && running; w++) {
+                sleep(900);
+                if (s.isFriendForest()) {
+                    Logs.i("已进入好友森林：" + s.forestTitle());
+                    return true;
+                }
+            }
+            Logs.i("第" + attempt + "次点「找能量」未进入好友森林，当前：" + s.forestTitle());
         }
-        if (!present) {
-            bmp = ScreenCaptureService.grab();
-            // 药丸没检测到，仍尝试一次坐标点击（换皮/位置微调时兜底）
-            Logs.i("「找能量」药丸不在预期位置，仍尝试坐标点击");
-        }
-        boolean ok = s.tap(x(Config.findEnergyX), y(Config.findEnergyY));
-        return ok;
+        return false;
     }
 
-    /** 反复点「一键收」，直到按钮消失（=本页收干净）。返回点击次数。 */
     private int collectOneKey() {
         ForestAccessibilityService s = svc();
         if (s == null) {
@@ -326,17 +358,15 @@ public class ForestEngine implements Runnable {
             if (bmp == null) {
                 break;
             }
-            boolean active = Pixels.isOneKeyCollectActive(bmp, x(Config.oneKeyX), y(Config.oneKeyY), scaleX);
+            Point p = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight());
             bmp.recycle();
-            if (!active) {
+            if (p == null) {
                 break;
             }
-            s.tap(x(Config.oneKeyX), y(Config.oneKeyY));
+            Logs.i("点「一键收」@" + p.x + "," + p.y);
+            s.tap(p.x, p.y);
             taps++;
             sleep(1500);
-        }
-        if (taps > 0) {
-            Logs.i("「一键收」点击 " + taps + " 次");
         }
         return taps;
     }
@@ -351,9 +381,33 @@ public class ForestEngine implements Runnable {
         if (!s.isForestPage()) {
             ensureForest();
         }
-        Logs.i("打开「领奖励」面板");
-        s.tap(x(Config.rewardIconX), y(Config.rewardIconY));
-        sleep(3500);
+        boolean opened = false;
+        for (int attempt = 1; attempt <= 3 && running && !opened; attempt++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp == null) {
+                return;
+            }
+            Point p = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
+            bmp.recycle();
+            if (p == null) {
+                p = new Point(Math.round(Config.rewardIconX * scaleX), Math.round(Config.rewardIconY * scaleY));
+                Logs.i("没定位到「领奖励」圆钮，用兜底坐标 " + p.x + "," + p.y);
+            } else {
+                Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
+            }
+            s.tap(p.x, p.y);
+            for (int w = 0; w < 5 && running; w++) {
+                sleep(1200);
+                if (!s.findClickable("领取").isEmpty()) {
+                    opened = true;
+                    break;
+                }
+            }
+            if (!opened) {
+                Logs.i("第" + attempt + "次没打开奖励面板");
+            }
+        }
+        saveFrame("10_reward_panel");
 
         int claimed = 0;
         for (int round = 1; round <= 4 && running; round++) {
@@ -368,22 +422,19 @@ public class ForestEngine implements Runnable {
                 }
                 if (s.click(n)) {
                     claimed++;
-                    ballTaps++;
                 }
                 sleep(1400);
             }
         }
         Logs.i("「领取」点击 " + claimed + " 次");
 
-        if (Config.browseTasks && running) {
+        if (Config.browseTasks && running && opened) {
             browseTasks(s);
         }
-
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);
     }
 
-    /** 做「去看看 / 逛一逛 / 去参与」类任务：点进去停一会儿再退回来。 */
     private void browseTasks(ForestAccessibilityService s) {
         int done = 0;
         for (int i = 0; i < 4 && running; i++) {
@@ -398,20 +449,25 @@ public class ForestEngine implements Runnable {
             Logs.i("做任务：" + ForestAccessibilityService.label(n) + " @" + r.centerX() + "," + r.centerY());
             s.click(n);
             sleep(9000);
-
             for (int b = 0; b < 3 && !s.isForestPage() && running; b++) {
                 s.back();
                 sleep(1600);
             }
-            if (!s.isForestPage()) {
-                Logs.i("任务后未能回到森林，重新打开");
-                if (!ensureForest()) {
-                    break;
-                }
+            if (!s.isForestPage() && !ensureForest()) {
+                break;
             }
             done++;
-            // 重新打开面板继续下一条
-            s.tap(x(Config.rewardIconX), y(Config.rewardIconY));
+            // 重新打开面板
+            Bitmap bmp = ScreenCaptureService.grab();
+            Point p = bmp == null ? null : Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
+            if (bmp != null) {
+                bmp.recycle();
+            }
+            if (p != null) {
+                s.tap(p.x, p.y);
+            } else {
+                s.tap(Math.round(Config.rewardIconX * scaleX), Math.round(Config.rewardIconY * scaleY));
+            }
             sleep(3000);
         }
         Logs.i("跳转类任务完成 " + done + " 条");

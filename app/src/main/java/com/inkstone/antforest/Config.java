@@ -44,6 +44,8 @@ public final class Config {
     public static int oneKeyTaps = 4;
     /** 点击间隔。 */
     public static long tapIntervalMs = 320;
+    /** 是否保存调试帧（存到外部私有目录 frames/，便于核对识别效果）。 */
+    public static boolean saveDebugFrames = true;
 
     public static EnergyBallDetector.Params ballParams() {
         EnergyBallDetector.Params p = new EnergyBallDetector.Params();
