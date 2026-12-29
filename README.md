@@ -47,8 +47,15 @@ Android 无障碍服务 + 屏幕取帧实现的支付宝蚂蚁森林自动化工
 
 切换开关时会调用 `ScreenCaptureService.refreshNotification()` 立即刷新，无需重启采集服务。
 
-> 注意：Android 状态栏的小图标本身会被系统统一着色，若某些 ROM 把彩色小图标也染成白色，
-> 通知栏底色与标题仍能体现状态；此时可改用「通知栏着色 + 图标形状区分」的判读方式。
+### 真机实测（HUAWEI POT-AL00 / EMUI Android 10）
+
+| 状态 | 通知对象 | 状态栏实际像素 |
+| --- | --- | --- |
+| 免锁屏开启 | `icon=drawable/ic_stat_on`、`color=0xffffc107` | 图标为**琥珀色带星形**；状态栏内黄色像素 306 个（x 407–428） |
+| 免锁屏关闭 | `icon=drawable/ic_stat_off`、`color=0xffffffff` | 图标为**白色圆环**；黄色像素 0 个 |
+
+结论：EMUI 10 不会把彩色小图标强行染白，琥珀/白两种状态肉眼可辨。
+（`adb shell dumpsys notification --noredact | grep ic_stat_` 可直接核对。）
 
 ## 在 EMUI 上安装 APK（绕过华为安装检查）
 
