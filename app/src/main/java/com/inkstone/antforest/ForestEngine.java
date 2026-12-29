@@ -525,17 +525,20 @@ public class ForestEngine implements Runnable {
         return taps;
     }
 
-    /** 等「一键收」出现（用于判断点完「找能量」后是否还有好友能量）。 */
+    /**
+     * 等「一键收」出现（用于判断点完「找能量」后是否还有好友能量）。
+     *
+     * 页面守卫只在开始前做一次：进入等待循环后页面不会自己乱跳，
+     * 每轮重复守卫既会打印误导日志（"先退回"却没退），又会因为
+     * ensureForestPage 的多次重读把每次采样拖长 1.5 秒。
+     */
     private boolean waitOneKeyAppear() {
+        if (!ensureForestPage("等一键收")) {
+            return false;
+        }
         for (int i = 0; i < Config.oneKeyWaitTries && running; i++) {
             if (i > 0) {
                 sleep(Config.oneKeyWaitGap);
-            }
-            if (!ForestAccessibilityService.get().isForestPage()) {
-                Logs.i("等待「一键收」时发现已离开森林页，先退回");
-                if (!ensureForestPage("等一键收")) {
-                    return false;
-                }
             }
             if (findOneKey() != null) {
                 Logs.i("「一键收」已出现（第 " + (i + 1) + " 次采样）");
