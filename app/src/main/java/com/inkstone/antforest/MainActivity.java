@@ -153,6 +153,9 @@ public class MainActivity extends Activity implements Logs.Sink {
             startService(svc);
         }
         Logs.i("截图授权成功，采集服务启动中");
+        new android.os.Handler(getMainLooper()).postDelayed(
+                () -> Logs.i("采集状态：" + (ScreenCaptureService.isReady() ? "已就绪" : "未就绪（可再点一次授权）")),
+                2500);
     }
 
     private void saveDebugShot() {

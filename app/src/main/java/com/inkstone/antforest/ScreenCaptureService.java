@@ -100,6 +100,7 @@ public class ScreenCaptureService extends Service {
                 .setContentText("正在采集屏幕以识别能量球")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setOngoing(true)
+                .setChannelId(CHANNEL_ID)
                 .build();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
