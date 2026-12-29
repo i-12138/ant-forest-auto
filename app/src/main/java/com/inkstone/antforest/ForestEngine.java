@@ -18,8 +18,10 @@ import java.util.List;
  * 自动化主流程（真机实测）：
  *  1. alipays:// 深链打开蚂蚁森林
  *  2. 自己森林：截图找亮绿能量球 → 逐个点击（被带离页面时自动回退并拉黑该位置）
- *  3. 好友森林：颜色定位「找能量」→ 反复点「一键收」（收完按钮自动消失）→ 再「找能量」
- *  4. 领奖励：颜色定位底部「领奖励」圆钮 → 点「领取」→ 可选做「去看看/逛一逛」任务
+ *  3. 好友森林：一直点「一键收」直到按钮消失 → 点「找能量」→ 看下一位好友有没有「一键收」，
+ *     没有就说明好友能量收光了，这是本轮结束的唯一标志
+ *  4. 领奖励：打开底部「领奖励」面板，按两个互相独立的开关分别处理
+ *     「每日奖励（点领取）」与「支付宝内活动（去看看/逛一逛）」；站外活动立即返回并跳过
  */
 public class ForestEngine implements Runnable {
 
@@ -35,13 +37,20 @@ public class ForestEngine implements Runnable {
             return;
         }
         if (ForestAccessibilityService.get() == null) {
-            Logs.i("无障碍服务未连接，请先在系统设置里开启");
+            Logs.i("无障碍服务未连接，请先在系统设置里开启（或点「一键自动准备」）");
             return;
         }
         if (!ScreenCaptureService.isReady()) {
-            Logs.i("还没有截屏帧，请先点「授权截图」并等 2 秒");
+            Logs.i("还没有截屏帧，请先点「一键自动准备」完成截图授权");
             return;
         }
+        // 关键：定时 / 后台 / 通知拉起时进程可能是新起的，必须先读回用户勾选的开关，
+        // 否则会用 Config 的默认值，表现就是"勾选不起作用"
+        Prefs.loadIntoConfig(ctx);
+        Logs.i("本轮开关：收好友=" + Config.collectFriends
+                + " 每日奖励=" + Config.collectRewards
+                + " 站内活动=" + Config.browseTasks
+                + " 省电取帧=" + Config.captureOnDemand);
         running = true;
         Thread t = new Thread(new ForestEngine(ctx.getApplicationContext()), "forest-engine");
         t.setDaemon(true);
@@ -98,7 +107,9 @@ public class ForestEngine implements Runnable {
             if (Config.collectFriends && running) {
                 collectFriends();
             }
-            if (Config.collectRewards && running) {
+            // 奖励面板：只要「每日奖励」或「站内活动」任一项要处理就打开，
+            // 两项都关时完全不打开面板（这也是"勾选起作用"的关键）
+            if ((Config.collectRewards || Config.browseTasks) && running) {
                 collectRewards();
             }
             Logs.i("=== 任务结束：共点能量球 " + ballTaps + " 个，用时 "
@@ -108,6 +119,10 @@ public class ForestEngine implements Runnable {
         } finally {
             running = false;
             releaseScreen();
+            // 省电：任务结束后放掉屏幕镜像，平时不再持续取帧
+            if (Config.captureOnDemand) {
+                ScreenCaptureService.stopCapture(ctx);
+            }
         }
     }
 
@@ -346,111 +361,190 @@ public class ForestEngine implements Runnable {
 
     // ------------------------------------------------------------ 好友
 
+    /**
+     * 好友能量：完全按"按钮状态"驱动，不再靠固定的好友数/固定点击次数。
+     *
+     *   有「一键收」           → 继续点，直到按钮消失
+     *   「一键收」消失         → 点「找能量」去下一位好友
+     *   点完还没有「一键收」   → 好友能量收光了 → 停止（本轮结束标志）
+     */
     private void collectFriends() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return;
         }
-        if (!enterFriendForest()) {
-            Logs.i("无法进入好友森林，跳过好友收取");
+        Logs.i("[好友] 规则：有「一键收」就收，收到按钮消失 → 点「找能量」；"
+                + "点完仍无「一键收」即判定好友能量收光，结束");
+
+        // 从自己的森林点一次「找能量」进入第一位好友
+        if (!clickFindEnergy()) {
+            Logs.i("[好友] 点不到「找能量」，跳过好友收取");
             return;
         }
-        int friendsWithEnergy = 0;
-        int emptyStreak = 0;
-        for (int i = 1; i <= Config.friendRounds && running; i++) {
-            int taps = collectOneKey();
-            if (taps > 0) {
-                friendsWithEnergy++;
-                emptyStreak = 0;
-            } else {
-                emptyStreak++;
-                Logs.i("[好友" + i + "] 无可收能量（标题：" + s.forestTitle() + "）");
-            }
-            saveFrame("friend" + i + "_done");
-            if (emptyStreak >= 3) {
-                Logs.i("连续 3 位好友无可收能量，结束好友收取");
-                break;
-            }
-            if (i == Config.friendRounds) {
-                break;
-            }
-            if (!enterFriendForest()) {
-                Logs.i("「找能量」不可用，结束好友收取");
-                break;
-            }
+        if (!waitOneKeyAppear()) {
+            Logs.i("[好友] 进入好友页后没有「一键收」：好友能量已收光，结束好友收取");
+            ensureForest();
+            return;
         }
-        Logs.i("好友收取结束：有能量的好友 " + friendsWithEnergy + " 位");
+
+        int friends = 0;
+        int withEnergy = 0;
+        int tapsTotal = 0;
+        while (running && friends < Config.friendRounds) {
+            friends++;
+            // 1) 有「一键收」就一直收，直到它消失
+            int taps = collectOneKeyUntilGone(friends);
+            tapsTotal += taps;
+            if (taps > 0) {
+                withEnergy++;
+            } else {
+                Logs.i("[好友" + friends + "] 页面上没有「一键收」，视为无成熟能量");
+            }
+            saveFrame("friend" + friends + "_done");
+
+            // 2)「一键收」消失之后才点「找能量」
+            if (!clickFindEnergy()) {
+                Logs.i("[好友] 「找能量」不可用，结束好友收取");
+                break;
+            }
+
+            // 3) 点完「找能量」仍没有「一键收」→ 好友能量收光 → 停止标志
+            if (!waitOneKeyAppear()) {
+                Logs.i("[好友] 点「找能量」后没有出现「一键收」"
+                        + " → 好友能量已收光，停止好友收取");
+                break;
+            }
+            Logs.i("[好友" + friends + "] 下一位好友有能量，继续");
+        }
+        if (friends >= Config.friendRounds) {
+            Logs.i("[好友] 已达安全上限 " + Config.friendRounds + " 位，结束好友收取");
+        }
+        Logs.i("[好友] 结束：共 " + friends + " 位，有能量 " + withEnergy
+                + " 位，共点「一键收」" + tapsTotal + " 次");
         ensureForest();
     }
 
-    /** 点「找能量」并确认进入了某位好友的森林。 */
-    private boolean enterFriendForest() {
-        ForestAccessibilityService s = svc();
-        if (s == null) {
-            return false;
+    /** 截图找「一键收」按钮中心；不存在（已收完）返回 null。 */
+    private Point findOneKey() {
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return null;
         }
-        for (int attempt = 1; attempt <= 2 && running; attempt++) {
-            Bitmap bmp = ScreenCaptureService.grab();
-            if (bmp == null) {
-                return false;
-            }
-            Point p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
-            bmp.recycle();
-            if (p == null) {
-                p = new Point(Math.round(Config.findEnergyX * scaleX), Math.round(Config.findEnergyY * scaleY));
-                Logs.i("没定位到「找能量」，用兜底坐标 " + p.x + "," + p.y);
-            } else {
-                Logs.i("定位到「找能量」@" + p.x + "," + p.y);
-            }
-            s.tap(p.x, p.y);
-            for (int w = 0; w < 6 && running; w++) {
-                sleep(900);
-                if (s.isFriendForest()) {
-                    Logs.i("已进入好友森林：" + s.forestTitle());
-                    return true;
-                }
-            }
-            Logs.i("第" + attempt + "次点「找能量」未进入好友森林，当前：" + s.forestTitle());
-            // 可能被活动弹窗挡住，先关掉再重试
-            if (s.dismissPopups()) {
-                Logs.i("已关闭挡路弹窗，重试");
-                sleep(1200);
-            }
-        }
-        return false;
+        Point p = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight());
+        bmp.recycle();
+        return p;
     }
 
-    private int collectOneKey() {
+    /** 反复点「一键收」直到按钮消失（连续两帧都找不到才算消失）。返回点击次数。 */
+    private int collectOneKeyUntilGone(int friendIndex) {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return 0;
         }
         int taps = 0;
-        for (int k = 0; k < Config.oneKeyTaps && running; k++) {
-            Bitmap bmp = ScreenCaptureService.grab();
-            if (bmp == null) {
-                break;
-            }
-            Point p = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight());
-            bmp.recycle();
+        int miss = 0;
+        int guard = Math.max(1, Config.oneKeyTaps);
+        while (running && taps < guard) {
+            Point p = findOneKey();
             if (p == null) {
-                break;
+                if (++miss >= 2) {
+                    break;
+                }
+                sleep(Config.oneKeyWaitGap);
+                continue;
             }
-            Logs.i("点「一键收」@" + p.x + "," + p.y);
+            miss = 0;
+            Logs.i("[好友" + friendIndex + "] 点「一键收」@" + p.x + "," + p.y
+                    + "（第 " + (taps + 1) + " 次）");
             s.tap(p.x, p.y);
             taps++;
+            ballTaps++;
             sleep(1500);
+        }
+        if (taps > 0) {
+            Logs.i("[好友" + friendIndex + "] 「一键收」共点 " + taps + " 次，按钮已消失");
         }
         return taps;
     }
 
+    /** 等「一键收」出现（用于判断点完「找能量」后是否还有好友能量）。 */
+    private boolean waitOneKeyAppear() {
+        for (int i = 0; i < Config.oneKeyWaitTries && running; i++) {
+            if (i > 0) {
+                sleep(Config.oneKeyWaitGap);
+            }
+            if (findOneKey() != null) {
+                Logs.i("「一键收」已出现（第 " + (i + 1) + " 次采样）");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 点一次「找能量」进入下一位好友。
+     * 返回 true 表示点击已经发出去（是否真的切到下一位好友由后面的「一键收」判断）。
+     */
+    private boolean clickFindEnergy() {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        boolean tapped = false;
+        int tries = Math.max(1, Config.findEnergyTries);
+        for (int attempt = 1; attempt <= tries && running; attempt++) {
+            Point p = null;
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp != null) {
+                p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
+                bmp.recycle();
+            }
+            if (p == null) {
+                p = new Point(Math.round(Config.findEnergyX * scaleX),
+                        Math.round(Config.findEnergyY * scaleY));
+                Logs.i("没定位到「找能量」，用兜底坐标 " + p.x + "," + p.y);
+            } else {
+                Logs.i("定位到「找能量」@" + p.x + "," + p.y);
+            }
+            if (!s.tap(p.x, p.y)) {
+                Logs.i("「找能量」手势下发失败");
+                continue;
+            }
+            tapped = true;
+            for (int w = 0; w < 5 && running; w++) {
+                sleep(900);
+                if (s.isFriendForest() || findOneKey() != null) {
+                    Logs.i("已进入好友森林：" + s.forestTitle());
+                    return true;
+                }
+            }
+            Logs.i("第" + attempt + "次点「找能量」后页面未切换（标题：" + s.forestTitle() + "）");
+            if (s.dismissPopups()) {
+                Logs.i("已关闭挡路弹窗，再试一次");
+                sleep(1200);
+            }
+        }
+        return tapped;
+    }
+
     // ------------------------------------------------------------ 领奖励
 
+    /**
+     * 奖励面板：两个开关互不影响。
+     *   每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
+     *   站内活动 = 「去看看 / 逛一逛 / 去参与 / 去抽奖」，点进去必须仍在支付宝内
+     * 两个都关时本方法不会被调用（见 run()）。
+     */
     private void collectRewards() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return;
         }
+        final boolean daily = Config.collectRewards;
+        final boolean activity = Config.browseTasks;
+        Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
+                + "，支付宝内活动=" + (activity ? "做" : "不做"));
+
         // 「领奖励」只在"自己的"森林里有，先回到自己的森林
         if (!ensureOwnForest()) {
             // 无障碍树有时读不到标题（服务被短暂解绑），但这不该挡住奖励环节：
@@ -466,25 +560,30 @@ public class ForestEngine implements Runnable {
             return;
         }
 
-        // 统一处理：点「领取 / 立即领取 / 去看看 / 逛一逛 / 去参与」，点完 1.6 秒判断是否跳出支付宝：
-        // 跳出 = 站外活动，立即返回并永久跳过；没跳出 = 站内活动，停留取奖励。
         java.util.Set<String> skipped = new java.util.HashSet<>();
         java.util.Set<String> handled = new java.util.HashSet<>();
         int claimed = 0;
         int browsed = 0;
+        int skippedOutside = 0;
         int scrolls = 0;
         int vitalityBefore = s.readNumberBelow("活力值");
-        for (int i = 0; i < 12 && running; i++) {
+        for (int i = 0; i < 16 && running; i++) {
             AccessibilityNodeInfo picked = null;
             String label = null;
             String key = null;
+            boolean isClaim = false;
             for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "去抽奖")) {
                 String l = ForestAccessibilityService.label(n);
-                if (l.contains("已领取") || l.contains("淘宝") || skipped.contains(l)) {
+                if (l.contains("已领取") || l.contains("已参与") || l.contains("淘宝")
+                        || skipped.contains(l)) {
                     continue;
                 }
-                if (!Config.browseTasks && !l.contains("领取")) {
-                    continue; // 关闭活动任务时只领每日奖励
+                boolean claim = isDirectClaim(l);
+                if (claim && !daily) {
+                    continue;   // 关掉「每日奖励」：领取类一律不动
+                }
+                if (!claim && !activity) {
+                    continue;   // 关掉「站内活动」：任何跳转类一律不动
                 }
                 Rect rr = new Rect();
                 n.getBoundsInScreen(rr);
@@ -496,6 +595,7 @@ public class ForestEngine implements Runnable {
                 picked = n;
                 label = l;
                 key = k;
+                isClaim = claim;
                 break;
             }
             if (picked == null) {
@@ -513,7 +613,8 @@ public class ForestEngine implements Runnable {
             handled.add(key);
             Rect r = new Rect();
             picked.getBoundsInScreen(r);
-            Logs.i("点奖励项：" + label + " @" + r.centerX() + "," + r.centerY());
+            Logs.i("点奖励项（" + (isClaim ? "每日奖励" : "站内活动") + "）："
+                    + label + " @" + r.centerX() + "," + r.centerY());
             s.click(picked);
             sleep(1600);
 
@@ -521,6 +622,7 @@ public class ForestEngine implements Runnable {
             if (!pkg.contains("Alipay")) {
                 Logs.i("该项跳出支付宝（" + pkg + "），立即返回并跳过");
                 skipped.add(label);
+                skippedOutside++;
                 s.back();
                 sleep(1300);
                 if (!s.activePackage().contains("Alipay")) {
@@ -533,7 +635,7 @@ public class ForestEngine implements Runnable {
                 continue;
             }
 
-            if (label.contains("领取")) {
+            if (isClaim) {
                 claimed++;
             } else {
                 browsed++;
@@ -556,11 +658,20 @@ public class ForestEngine implements Runnable {
                 ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
                     + "（+" + (vitalityAfter - vitalityBefore) + "）")
                 : "";
-        Logs.i("领取类 " + claimed + " 次，站内活动 " + browsed + " 条，跳过站外 "
-                + skipped.size() + " 条" + delta);
+        Logs.i("[奖励] 每日奖励 " + claimed + " 次，站内活动 " + browsed + " 条，站外跳过 "
+                + skippedOutside + " 条" + delta);
 
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);
+    }
+
+    /** 面板里"点了就直接到账"的按钮（不会离开面板）。 */
+    private static boolean isDirectClaim(String label) {
+        if (!label.contains("领取")) {
+            return false;
+        }
+        return !label.contains("去看看") && !label.contains("逛一逛")
+                && !label.contains("去参与") && !label.contains("去抽奖");
     }
 
     /**
@@ -601,7 +712,8 @@ public class ForestEngine implements Runnable {
         return taps;
     }
 
-    /** 打开发放奖励面板（定位失败则用兜底坐标）。 */    private boolean openRewardPanel(ForestAccessibilityService s) {
+    /** 打开奖励面板（定位失败则用兜底坐标）。 */
+    private boolean openRewardPanel(ForestAccessibilityService s) {
         if (s == null) {
             return false;
         }

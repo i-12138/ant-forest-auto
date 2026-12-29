@@ -15,6 +15,20 @@ public final class Prefs {
         return c.getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }
 
+    /**
+     * 把用户勾选的状态读进 {@link Config} 的静态字段。
+     *
+     * 每次开始任务（手动 / 定时 / 后台广播 / 通知拉起）都必须先调用一次：
+     * 进程被系统回收后重新起来时，静态字段只是默认值，
+     * 不读盘就会出现"勾选了却不起作用"的现象。
+     */
+    public static void loadIntoConfig(Context c) {
+        Config.collectFriends = collectFriends(c);
+        Config.collectRewards = collectRewards(c);
+        Config.browseTasks = browseTasks(c);
+        Config.captureOnDemand = captureOnDemand(c);
+    }
+
     // ---------------- 定时 ----------------
 
     public static boolean schedEnabled(Context c) {
@@ -78,5 +92,27 @@ public final class Prefs {
 
     public static void setBrowseTasks(Context c, boolean v) {
         sp(c).edit().putBoolean("browse_tasks", v).apply();
+    }
+
+    // ---------------- 省电 ----------------
+
+    /** 只在收取时取帧（默认开）：平时不持有 MediaProjection，到点再自动准备。 */
+    public static boolean captureOnDemand(Context c) {
+        return sp(c).getBoolean("capture_on_demand", true);
+    }
+
+    public static void setCaptureOnDemand(Context c, boolean v) {
+        sp(c).edit().putBoolean("capture_on_demand", v).apply();
+    }
+
+    // ---------------- 免锁屏 ----------------
+
+    /** 免锁屏开关的本机记录（个别 ROM 读不到 lockscreen.disabled，用这个当界面状态）。 */
+    public static boolean noLock(Context c) {
+        return sp(c).getBoolean("nolock_on", false);
+    }
+
+    public static void setNoLock(Context c, boolean v) {
+        sp(c).edit().putBoolean("nolock_on", v).apply();
     }
 }

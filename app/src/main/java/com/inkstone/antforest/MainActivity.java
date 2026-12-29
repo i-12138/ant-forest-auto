@@ -6,10 +6,8 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -24,26 +22,26 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Locale;
 
-/** 控制台：权限、手动执行、定时计划、调试入口。 */
+/** 控制台：自动准备（①无障碍 ②截图）、手动执行、功能开关、定时计划、免锁屏、调试入口。 */
 public class MainActivity extends Activity implements Logs.Sink {
 
-    private static final int REQ_CAPTURE = 1001;
     private static final int REQ_NOTIF = 1002;
 
     private TextView statusView;
     private TextView scheduleView;
+    private TextView lockState;
     private TextView logView;
     private ScrollView logScroll;
+    private EditText delayInput;
+    private CheckBox cbSched;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setTitle("森林收割机");
 
-        // 开关状态从配置恢复
-        Config.collectFriends = Prefs.collectFriends(this);
-        Config.collectRewards = Prefs.collectRewards(this);
-        Config.browseTasks = Prefs.browseTasks(this);
+        // 开关状态从配置恢复（三个功能互相独立）
+        Prefs.loadIntoConfig(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -61,43 +59,86 @@ public class MainActivity extends Activity implements Logs.Sink {
         statusView.setPadding(0, dp(6), 0, dp(10));
         root.addView(statusView);
 
-        root.addView(button("① 开启无障碍服务", v -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } catch (Throwable t) {
-                Logs.i("打开无障碍设置失败: " + t);
-            }
+        // ---------------- 自动准备（步骤 1 / 2 全自动） ----------------
+        root.addView(button("一键自动准备 ① + ② 并立即收取", v -> {
+            Logs.i("手动开始：自动准备无障碍 + 截图授权");
+            AutoPrep.prepareAndCollect(this);
         }));
-        root.addView(button("② 授权截图（重启手机后需重授）", v -> requestCapture()));
-        root.addView(button("③ 立即收能量", v -> ForestEngine.start(getApplicationContext())));
-        root.addView(button("停止", v -> ForestEngine.stop()));
+
+        TextView prepHint = new TextView(this);
+        prepHint.setTextSize(11);
+        prepHint.setTextColor(Color.GRAY);
+        prepHint.setText("① 无障碍服务、② 截图授权都会自动完成（截图确认弹窗由本应用的无障碍服务自动点「立即开始」）。"
+                + "\n① 需要一次 adb 授权：" + (AutoPrep.hasWriteSecureSettings(this)
+                    ? "已具备 WRITE_SECURE_SETTINGS ✅" : "缺少 WRITE_SECURE_SETTINGS")
+                + "\n启用定时后，平时不会执行这两步、也不占用屏幕采集（省电），到点才自动执行。");
+        prepHint.setPadding(0, dp(2), 0, dp(8));
+        root.addView(prepHint);
+
+        root.addView(button("① 手动：打开系统无障碍设置（备用）", v -> AutoPrep.openAccessibilitySettings(this)));
+        root.addView(button("② 手动：申请截图授权（备用）", v -> AutoPrep.requestCaptureAuto(this)));
+        root.addView(button("悬浮窗权限（后台自动执行需要）", v -> AutoPrep.openOverlaySettings(this)));
+        root.addView(button("停止任务", v -> ForestEngine.stop()));
+
+        // ---------------- 三个功能开关 ----------------
+        TextView secFn = new TextView(this);
+        secFn.setText("功能开关（三个互相独立）");
+        secFn.setTypeface(Typeface.DEFAULT_BOLD);
+        secFn.setPadding(0, dp(14), 0, dp(2));
+        root.addView(secFn);
 
         CheckBox cbFriends = new CheckBox(this);
-        cbFriends.setText("收好友能量（找能量 + 一键收）");
+        cbFriends.setText("① 收好友能量");
         cbFriends.setChecked(Config.collectFriends);
         cbFriends.setOnCheckedChangeListener((b, c) -> {
             Config.collectFriends = c;
             Prefs.setCollectFriends(this, c);
+            Logs.i(c ? "已开启：收好友能量（找能量 → 一键收）" : "已关闭：不收好友能量，只收自己的");
         });
         root.addView(cbFriends);
 
         CheckBox cbRewards = new CheckBox(this);
-        cbRewards.setText("领「领奖励」里的每日奖励");
+        cbRewards.setText("② 领每日奖励");
         cbRewards.setChecked(Config.collectRewards);
         cbRewards.setOnCheckedChangeListener((b, c) -> {
             Config.collectRewards = c;
             Prefs.setCollectRewards(this, c);
+            Logs.i(c ? "已开启：领每日奖励（面板里点「领取」直接到账）"
+                     : "已关闭：不做任何「领取」动作");
         });
         root.addView(cbRewards);
 
         CheckBox cbTasks = new CheckBox(this);
-        cbTasks.setText("做「支付宝内」活动（站外的自动跳过）");
+        cbTasks.setText("③ 做支付宝内活动");
         cbTasks.setChecked(Config.browseTasks);
         cbTasks.setOnCheckedChangeListener((b, c) -> {
             Config.browseTasks = c;
             Prefs.setBrowseTasks(this, c);
+            Logs.i(c ? "已开启：做支付宝内活动（去看看/逛一逛/抽奖，跳出支付宝的自动跳过并拉黑）"
+                     : "已关闭：不点任何会跳转的活动项");
         });
         root.addView(cbTasks);
+
+        TextView fnHint = new TextView(this);
+        fnHint.setTextSize(11);
+        fnHint.setTextColor(Color.GRAY);
+        fnHint.setText("界限说明："
+                + "\n• ② 只处理「领取」这类点了就直接到账、不离开面板的按钮；"
+                + "\n• ③ 只处理「去看看 / 逛一逛 / 去参与 / 去抽奖」这类会跳页的活动，跳出支付宝立即返回并跳过；"
+                + "\n• ② 和 ③ 都关 → 完全不打开奖励面板；只开 ③ → 面板照开，但一个「领取」都不点。");
+        fnHint.setPadding(0, dp(2), 0, dp(6));
+        root.addView(fnHint);
+
+        CheckBox cbPower = new CheckBox(this);
+        cbPower.setText("省电：只在本轮收取时取帧");
+        cbPower.setChecked(Config.captureOnDemand);
+        cbPower.setOnCheckedChangeListener((b, c) -> {
+            Config.captureOnDemand = c;
+            Prefs.setCaptureOnDemand(this, c);
+            Logs.i(c ? "省电模式：任务结束就释放屏幕采集，下次到点再自动申请"
+                     : "常驻模式：截图授权后一直保持采集（更耗电，但不用每次申请）");
+        });
+        root.addView(cbPower);
 
         // ---------------- 定时 ----------------
         TextView secTitle = new TextView(this);
@@ -120,7 +161,7 @@ public class MainActivity extends Activity implements Logs.Sink {
         delayLabel.setText("随机延迟上限（分钟）：");
         delayLabel.setTextSize(13);
         delayRow.addView(delayLabel);
-        EditText delayInput = new EditText(this);
+        delayInput = new EditText(this);
         delayInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         delayInput.setText(String.valueOf(Prefs.maxDelayMin(this)));
         delayInput.setTextSize(13);
@@ -128,7 +169,7 @@ public class MainActivity extends Activity implements Logs.Sink {
         delayRow.addView(delayInput);
         root.addView(delayRow);
 
-        CheckBox cbSched = new CheckBox(this);
+        cbSched = new CheckBox(this);
         cbSched.setText("启用定时（到点后随机延迟再执行）");
         cbSched.setChecked(Prefs.schedEnabled(this));
         cbSched.setOnCheckedChangeListener((b, c) -> {
@@ -137,6 +178,7 @@ public class MainActivity extends Activity implements Logs.Sink {
             Prefs.setMaxDelayMin(this, delay);
             if (c) {
                 Scheduler.schedule(this);
+                Logs.i("定时已启用：平时不执行 ①②、不占用屏幕采集，到点自动执行");
             } else {
                 Scheduler.cancel(this);
             }
@@ -146,40 +188,33 @@ public class MainActivity extends Activity implements Logs.Sink {
 
         // ---------------- 免锁屏 ----------------
         TextView secLock = new TextView(this);
-        secLock.setText("免锁屏（取消锁屏，屏幕可正常熄灭）");
+        secLock.setText("免锁屏（开 = 不用解锁；关 = 恢复锁屏/密码）");
         secLock.setTypeface(Typeface.DEFAULT_BOLD);
         secLock.setPadding(0, dp(14), 0, dp(4));
         root.addView(secLock);
 
-        TextView lockState = new TextView(this);
+        lockState = new TextView(this);
         lockState.setTextSize(13);
         lockState.setPadding(0, 0, 0, dp(6));
         lockState.setText("当前：" + NoLock.describe(this));
         root.addView(lockState);
 
-        root.addView(button("切换免锁屏（开 / 关）", v -> {
-            boolean turnOn = !NoLock.isOn(this);
-            String err = NoLock.set(this, turnOn);
-            String msg = err == null
-                    ? (turnOn ? "免锁屏：已开启（屏幕可正常熄灭，唤醒后不用解锁）"
-                              : "免锁屏：已关闭（唤醒需要解锁）")
-                    : err;
-            lockState.setText("当前：" + NoLock.describe(this) + (err == null ? "" : "\n" + err));
-            // 状态栏图标颜色跟随免锁屏状态：开=琥珀色，关=白色
-            ScreenCaptureService.refreshNotification(this);
-            try {
-                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) {
-            }
-            render();
+        root.addView(button("切换免锁屏（开 / 关）", v -> toggleNoLock()));
+        root.addView(button("立即锁屏验证（看是否要密码）", v -> {
+            boolean ok = NoLock.lockNow(this);
+            String msg = ok ? "已锁屏：现在应该需要密码/图案解锁（关闭免锁屏时）"
+                            : "锁屏动作失败：需要无障碍服务在运行（Android 9+）";
+            toast(msg);
         }));
+        root.addView(button("系统「安全 / 锁屏密码」设置", v -> NoLock.openSecuritySettings(this)));
 
         TextView lockHint = new TextView(this);
         lockHint.setTextSize(11);
         lockHint.setTextColor(Color.GRAY);
-        lockHint.setText("说明：系统规定只有「未设置锁屏密码」时才能完全关闭锁屏。"
-                + "若显示被忽略，请到 设置 → 安全 → 锁屏密码 里选「无」。"
-                + "定时到点时程序会自动点亮屏幕并在收取结束后松开，平时屏幕正常熄灭，不额外耗电。");
+        lockHint.setText("开关两个方向都会真的生效：打开写入 lockscreen.disabled=1（屏幕该熄就熄，唤醒不用解锁）；"
+                + "关闭写回 0 并释放常亮锁，锁屏立刻恢复 —— 设备设了密码就恢复「必须输密码」。"
+                + "\n系统规定有锁屏密码时免锁屏会被忽略，界面会如实提示；这时请先把密码改成「无」。"
+                + "\n需要一次 adb 授权：adb shell pm grant com.inkstone.antforest android.permission.WRITE_SECURE_SETTINGS");
         lockHint.setPadding(0, dp(4), 0, dp(8));
         root.addView(lockHint);
 
@@ -198,7 +233,7 @@ public class MainActivity extends Activity implements Logs.Sink {
         hint.setTextSize(11);
         hint.setTextColor(Color.GRAY);
         hint.setPadding(0, dp(8), 0, dp(6));
-        hint.setText("日志同时输出到 logcat（tag: AntForest）。定时执行需要：无障碍已开 + 截图授权有效 + 手机能解锁。");
+        hint.setText("日志同时输出到 logcat（tag: AntForest）。定时执行需要：定时已启用 + 悬浮窗权限（后台拉起界面）+ 设备到点可解锁。");
         root.addView(hint);
 
         logView = new TextView(this);
@@ -223,10 +258,26 @@ public class MainActivity extends Activity implements Logs.Sink {
         render();
         Logs.addSink(this);
 
-        // 若已启用定时但没有登记下一次时间，补登记
+        // 若已启用定时但没有登记下一次时间，补登记（只是排闹钟，不做 ①②，不耗电）
         if (Prefs.schedEnabled(this) && Prefs.nextTrigger(this) <= 0) {
             Scheduler.schedule(this);
         }
+    }
+
+    private void toggleNoLock() {
+        boolean turnOn = !NoLock.isOn(this);
+        NoLock.Result r = NoLock.set(this, turnOn);
+        Logs.i("免锁屏切换 → " + (turnOn ? "开" : "关") + "：" + r.text.replace('\n', ' '));
+        if (turnOn && r.ok) {
+            // 立刻收起系统锁屏，让"免锁屏"当场可见
+            AutoPrep.dismissKeyguardIfLocked(this);
+        }
+        if (!turnOn && r.ok) {
+            Logs.i("已恢复锁屏；可点「立即锁屏验证」确认是否已经需要密码");
+        }
+        ScreenCaptureService.refreshNotification(this);
+        toast(r.text);
+        render();
     }
 
     private void pickTime() {
@@ -249,44 +300,27 @@ public class MainActivity extends Activity implements Logs.Sink {
         }
     }
 
-    private void requestCapture() {
-        try {
-            MediaProjectionManager mpm =
-                    (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
-        } catch (Throwable t) {
-            Logs.i("请求截图权限失败: " + t);
-        }
-    }
-
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_CAPTURE) {
+        if (requestCode != AutoPrep.REQ_CAPTURE) {
             return;
         }
-        if (resultCode != RESULT_OK || data == null) {
-            Logs.i("用户拒绝了截图授权");
+        boolean submitted = AutoPrep.handleCaptureResult(this, resultCode, data);
+        if (!submitted) {
+            Logs.i("截图授权未完成；若已勾选「省电」，下一次收取会再次自动申请");
             return;
         }
-        Intent svc = new Intent(this, ScreenCaptureService.class);
-        svc.putExtra(ScreenCaptureService.EXTRA_CODE, resultCode);
-        svc.putExtra(ScreenCaptureService.EXTRA_DATA, data);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
-        }
-        Logs.i("截图授权成功，采集服务启动中");
-        new android.os.Handler(getMainLooper()).postDelayed(
-                () -> Logs.i("采集状态：" + (ScreenCaptureService.isReady() ? "已就绪" : "未就绪（可再点一次授权）")),
-                2500);
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            Logs.i("采集状态：" + (ScreenCaptureService.isReady() ? "已就绪" : "未就绪（可再点一次授权）"));
+            render();
+        }, 2500);
     }
 
     private void saveDebugShot() {
         Bitmap bmp = ScreenCaptureService.grab();
         if (bmp == null) {
-            Logs.i("当前没有屏幕帧，先授权截图");
+            Logs.i("当前没有屏幕帧，先完成截图授权");
             return;
         }
         try {
@@ -322,6 +356,13 @@ public class MainActivity extends Activity implements Logs.Sink {
         return Math.round(getResources().getDisplayMetrics().density * v);
     }
 
+    private void toast(String text) {
+        try {
+            android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void render() {
         boolean acc = ForestAccessibilityService.get() != null;
         boolean cap = ScreenCaptureService.isReady();
@@ -331,14 +372,25 @@ public class MainActivity extends Activity implements Logs.Sink {
         } catch (Throwable ignored) {
         }
         statusView.setText("版本 " + ver
-                + " ｜ 无障碍：" + (acc ? "已连接" : "未连接")
-                + " ｜ 采集：" + (cap ? "就绪" : "未就绪")
-                + " ｜ 任务：" + (ForestEngine.isRunning() ? "运行中" : "空闲"));
+                + " ｜ ①无障碍：" + (acc ? "已连接" : "未连接")
+                + " ｜ ②采集：" + (cap ? "就绪" : "未取帧")
+                + " ｜ 任务：" + (ForestEngine.isRunning() ? "运行中" : "空闲")
+                + "\n开关：好友=" + onOff(Config.collectFriends)
+                + " 每日奖励=" + onOff(Config.collectRewards)
+                + " 站内活动=" + onOff(Config.browseTasks)
+                + " 省电=" + onOff(Config.captureOnDemand));
 
         String base = String.format(Locale.US, "%02d:%02d", Prefs.hour(this), Prefs.minute(this));
         scheduleView.setText("基准时间 " + base
                 + " ｜ 随机延迟 0~" + Prefs.maxDelayMin(this) + " 分钟"
-                + "\n下次执行：" + (Prefs.schedEnabled(this) ? Scheduler.describeNext(this) : "未启用"));
+                + "\n下次执行：" + (Prefs.schedEnabled(this) ? Scheduler.describeNext(this) : "未启用")
+                + (Prefs.schedEnabled(this) ? "\n（平时不执行 ①②、不取帧；到点自动执行并自动排下一天）" : ""));
+
+        if (lockState != null) {
+            lockState.setText("当前：" + NoLock.describe(this)
+                    + "\n系统值 lockscreen.disabled=" + NoLock.systemValue(this)
+                    + " ｜ 设备密码：" + (NoLock.isDeviceSecure(this) ? "有" : "无"));
+        }
 
         StringBuilder sb = new StringBuilder();
         for (String line : Logs.snapshot()) {
@@ -346,6 +398,10 @@ public class MainActivity extends Activity implements Logs.Sink {
         }
         logView.setText(sb.toString());
         logScroll.post(() -> logScroll.fullScroll(ScrollView.FOCUS_DOWN));
+    }
+
+    private static String onOff(boolean b) {
+        return b ? "开" : "关";
     }
 
     @Override
@@ -356,6 +412,7 @@ public class MainActivity extends Activity implements Logs.Sink {
     @Override
     protected void onResume() {
         super.onResume();
+        Prefs.loadIntoConfig(this);
         Logs.addSink(this);
         render();
     }

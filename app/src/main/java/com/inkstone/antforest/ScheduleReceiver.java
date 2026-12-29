@@ -8,15 +8,21 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 
 /**
  * 定时触发 + 开机后恢复计划。
  *
- * Android 10 起后台无法直接 startActivity，所以到点时：
- *  1) 先拿唤醒锁把屏幕点亮
- *  2) 再发一条「全屏意图」通知（闹钟类应用的标准做法），由系统把界面拉到前台
- *  3) 仍然尝试直接启动一次，双保险
+ * 省电约定：平时（没到点）这里什么都不做 —— 不点屏幕、不申请授权、不取帧。
+ * 只有到点这一刻才自动执行 ① 无障碍（后台写设置即可）和 ② 截图授权（需要界面，
+ * 交给 {@link LaunchActivity}，弹窗由无障碍服务自动确认）。
+ *
+ * Android 10 起后台禁止 startActivity，所以：
+ *  1) 先用唤醒锁点亮屏幕
+ *  2) 条件都满足（未锁屏 + 无障碍 + 采集就绪）→ 直接在广播里启动引擎，完全不碰界面
+ *  3) 否则走「全屏意图通知 + 直接 startActivity」双保险拉起 LaunchActivity
  */
 public class ScheduleReceiver extends BroadcastReceiver {
 
@@ -30,34 +36,17 @@ public class ScheduleReceiver extends BroadcastReceiver {
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             if (Prefs.schedEnabled(context)) {
-                Logs.i("开机：恢复定时任务");
+                Logs.i("开机：恢复定时任务（此时不做 ①②，到点再自动准备）");
                 Scheduler.schedule(context);
             }
             return;
         }
 
-        Logs.i("定时任务到点，唤醒屏幕执行");
+        Logs.i("定时任务到点：开始自动准备 ① 无障碍 ② 截图");
+        final Context app = context.getApplicationContext();
+        final PendingResult pending = goAsync();
 
-        // 0) 先决条件检查：未锁屏 + 采集就绪 + 无障碍在 → 直接在广播里启动引擎，
-        //    完全绕开 Activity（Android 10 禁止后台启动 Activity，这是锁屏/后台场景下唯一可靠的路径）
-        boolean startedDirectly = false;
-        try {
-            android.app.KeyguardManager km =
-                    (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
-            boolean locked = km != null && km.isKeyguardLocked();
-            boolean accReady = ForestAccessibilityService.get() != null;
-            boolean capReady = ScreenCaptureService.isReady();
-            Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + accReady + " 采集=" + capReady);
-            if (!locked && accReady && capReady) {
-                ForestEngine.start(context);
-                Logs.i("已在广播内直接启动引擎（无需界面）");
-                startedDirectly = true;
-            }
-        } catch (Throwable t) {
-            Logs.i("直接启动引擎失败: " + t);
-        }
-
-        // 1) 点亮屏幕
+        // 1) 先点亮屏幕（30 秒；引擎开始后会自己再持有一把带超时的常亮锁）
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
             try {
@@ -72,12 +61,57 @@ public class ScheduleReceiver extends BroadcastReceiver {
             }
         }
 
+        // 2) 后台做自动准备（① 可以完全后台完成；② 需要界面）
+        new Thread(() -> {
+            boolean needUi;
+            try {
+                Prefs.loadIntoConfig(app);
+                boolean acc = AutoPrep.ensureAccessibility(app);
+                boolean cap = ScreenCaptureService.isReady();
+                boolean locked = true;
+                try {
+                    android.app.KeyguardManager km = (android.app.KeyguardManager)
+                            app.getSystemService(Context.KEYGUARD_SERVICE);
+                    locked = km != null && km.isKeyguardLocked();
+                } catch (Throwable ignored) {
+                }
+                Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap);
+                needUi = locked || !acc || !cap;
+                if (!needUi) {
+                    ForestEngine.start(app);
+                    Logs.i("已在广播内直接启动引擎（无需界面）");
+                } else {
+                    Logs.i(acc
+                            ? "无障碍已就绪；截图授权需要界面配合 → 拉起定时唤醒界面"
+                            : "无障碍没连上（缺 WRITE_SECURE_SETTINGS 时无法后台开启）→ 拉起定时唤醒界面");
+                }
+            } catch (Throwable t) {
+                Logs.i("到点准备异常: " + t);
+                needUi = true;
+            }
+            if (needUi) {
+                new Handler(Looper.getMainLooper()).post(() -> launchUi(app));
+            }
+            pending.finish();
+        }, "sched-prep").start();
+
+        // 3) 不论这次成功与否，都安排下一次
+        if (Prefs.schedEnabled(context)) {
+            Scheduler.schedule(context);
+        }
+    }
+
+    private void launchUi(Context context) {
+        if (ForestEngine.isRunning()) {
+            Logs.i("引擎已在运行，不再拉起界面");
+            return;
+        }
         Intent launch = new Intent(context, LaunchActivity.class);
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
 
-        // 2) 全屏意图通知（可越过锁屏拉起界面）
+        // 全屏意图通知（可越过锁屏拉起界面）
         try {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
@@ -91,7 +125,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 Notification n = new Notification.Builder(context)
                         .setContentTitle("森林收割机")
-                        .setContentText("定时收取开始")
+                        .setContentText("定时收取开始（自动准备 ①②）")
                         .setSmallIcon(android.R.drawable.ic_menu_agenda)
                         .setChannelId(CH_ALARM)
                         .setPriority(Notification.PRIORITY_HIGH)
@@ -108,16 +142,12 @@ public class ScheduleReceiver extends BroadcastReceiver {
             Logs.i("全屏意图通知失败: " + t);
         }
 
-        // 3) 直接启动一次（部分 ROM 允许）
+        // 直接启动一次（已授予悬浮窗权限时 Android 10 允许）
         try {
             context.startActivity(launch);
+            Logs.i("已尝试直接拉起定时唤醒界面");
         } catch (Throwable t) {
-            Logs.i("直接启动被拦（预期内）: " + t);
-        }
-
-        // 不论这次成功与否，都安排下一次
-        if (Prefs.schedEnabled(context)) {
-            Scheduler.schedule(context);
+            Logs.i("直接启动被拦（预期内，等全屏意图）: " + t);
         }
     }
 }

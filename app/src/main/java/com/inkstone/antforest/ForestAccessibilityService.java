@@ -91,6 +91,22 @@ public class ForestAccessibilityService extends AccessibilityService {
         return performGlobalAction(GLOBAL_ACTION_HOME);
     }
 
+    /** 立即熄屏上锁（Android 9+）：用来验证"关闭免锁屏后是否要密码"。 */
+    public boolean lockScreen() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                boolean ok = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+                Logs.i("立即锁屏：" + (ok ? "已发出锁屏指令" : "系统拒绝"));
+                return ok;
+            }
+            Logs.i("立即锁屏：系统版本低于 Android 9，不支持该动作");
+            return false;
+        } catch (Throwable t) {
+            Logs.i("立即锁屏失败: " + t);
+            return false;
+        }
+    }
+
     // ---------------------------------------------------------------- 控件树
 
     public List<AccessibilityNodeInfo> roots() {

@@ -3,6 +3,10 @@ package com.inkstone.antforest;
 /**
  * 全局参数。坐标均以 1080x2340（本机实测分辨率）为基准，
  * 运行时按实际屏幕等比缩放。
+ *
+ * 注意：true/false 默认值只是"首次安装"的初值，
+ * 每次开始任务前都会用 {@link Prefs#loadIntoConfig(android.content.Context)}
+ * 覆盖成用户在界面上勾选的状态（定时/后台启动同样生效）。
  */
 public final class Config {
 
@@ -25,23 +29,34 @@ public final class Config {
     /** 底部按钮带的上边界（用于排除误识别）。 */
     public static int bottomBarTop = 1490;
 
-    // ---------------- 开关 ----------------
+    // ---------------- 开关（三个功能互相独立） ----------------
 
-    /** 收好友能量。 */
+    /** ① 收好友能量：找能量 + 一键收。 */
     public static boolean collectFriends = true;
-    /** 收「领奖励」里的活动奖励。 */
+
+    /** ② 领每日奖励：奖励面板里直接「领取」的到账奖励（不跳转）。 */
     public static boolean collectRewards = true;
-    /** 顺手做「去看看/逛一逛」类跳转任务（会短暂离开支付宝，风险更高）。 */
+
+    /** ③ 做支付宝内活动：去看看/逛一逛/去参与/去抽奖（站外自动跳过）。 */
     public static boolean browseTasks = true;
+
+    /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
+    public static boolean captureOnDemand = true;
 
     // ---------------- 节奏 ----------------
 
     /** 自己森林最多识别几轮。 */
     public static int ownRounds = 8;
-    /** 好友最多逛几位。 */
-    public static int friendRounds = 15;
-    /** 每位好友最多点几次「一键收」。 */
-    public static int oneKeyTaps = 4;
+    /** 好友最多逛几位（安全上限，正常由「找能量后没有一键收」提前结束）。 */
+    public static int friendRounds = 30;
+    /** 每位好友最多点几次「一键收」（安全上限，正常由按钮消失提前结束）。 */
+    public static int oneKeyTaps = 12;
+    /** 判断「一键收」出现 / 消失时的采样次数。 */
+    public static int oneKeyWaitTries = 8;
+    /** 「一键收」采样间隔（毫秒）。 */
+    public static long oneKeyWaitGap = 700;
+    /** 点「找能量」最多尝试几次。 */
+    public static int findEnergyTries = 2;
     /** 点击间隔。 */
     public static long tapIntervalMs = 320;
     /** 是否保存调试帧（存到外部私有目录 frames/，便于核对识别效果）。 */

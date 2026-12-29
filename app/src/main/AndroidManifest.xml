@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- Android 10 后台拉起界面的合法豁免项：定时到点要自动申请截图授权时靠它 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
@@ -44,6 +46,15 @@
             android:noHistory="false"
             android:showOnLockScreen="true"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- 桌面快捷开关：点一下切换免锁屏（之前没在清单里注册，等于用不了） -->
+        <activity
+            android:name=".LockToggleActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="切换免锁屏"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".ScreenCaptureService"

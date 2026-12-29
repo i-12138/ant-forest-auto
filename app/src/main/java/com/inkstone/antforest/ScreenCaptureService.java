@@ -41,6 +41,27 @@ public class ScreenCaptureService extends Service {
         return instance != null && instance.cached != null;
     }
 
+    public static boolean isRunning() {
+        return instance != null;
+    }
+
+    /**
+     * 省电：任务结束后释放 MediaProjection + VirtualDisplay。
+     * 屏幕镜像本身是要持续耗电的（每秒合成一帧），不用时就应该停掉；
+     * 下次定时到点由 {@link AutoPrep} 重新自动申请授权。
+     */
+    public static void stopCapture(Context c) {
+        if (c == null) {
+            return;
+        }
+        try {
+            Logs.i("省电：释放屏幕采集，任务外不再取帧");
+            c.stopService(new Intent(c, ScreenCaptureService.class));
+        } catch (Throwable t) {
+            Logs.i("释放屏幕采集失败: " + t);
+        }
+    }
+
     public static Bitmap grab() {
         ScreenCaptureService s = instance;
         return s == null ? null : s.copyCached();
