@@ -411,29 +411,74 @@ public class ForestEngine implements Runnable {
         }
         boolean opened = openRewardPanel(s);
         saveFrame("10_reward_panel");
+        if (!opened) {
+            return;
+        }
 
+        // 统一处理：点「领取 / 立即领取 / 去看看 / 逛一逛 / 去参与」，点完 1.6 秒判断是否跳出支付宝：
+        // 跳出 = 站外活动，立即返回并永久跳过；没跳出 = 站内活动，停留取奖励。
+        java.util.Set<String> skipped = new java.util.HashSet<>();
         int claimed = 0;
-        for (int round = 1; round <= 3 && running; round++) {
-            List<AccessibilityNodeInfo> list = s.findClickable("领取");
-            if (list.isEmpty()) {
+        int browsed = 0;
+        for (int i = 0; i < 8 && running; i++) {
+            AccessibilityNodeInfo picked = null;
+            String label = null;
+            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与")) {
+                String l = ForestAccessibilityService.label(n);
+                if (l.contains("已领取") || l.contains("淘宝") || skipped.contains(l)) {
+                    continue;
+                }
+                if (!Config.browseTasks && !l.contains("领取")) {
+                    continue; // 关闭活动任务时只领每日奖励
+                }
+                picked = n;
+                label = l;
                 break;
             }
-            Logs.i("发现 " + list.size() + " 个「领取」");
-            for (AccessibilityNodeInfo n : list) {
-                if (!running) {
-                    break;
+            if (picked == null) {
+                Logs.i("没有更多可处理的奖励项");
+                break;
+            }
+            Rect r = new Rect();
+            picked.getBoundsInScreen(r);
+            Logs.i("点奖励项：" + label + " @" + r.centerX() + "," + r.centerY());
+            s.click(picked);
+            sleep(1600);
+
+            String pkg = s.activePackage();
+            if (!pkg.contains("Alipay")) {
+                Logs.i("该项跳出支付宝（" + pkg + "），立即返回并跳过");
+                skipped.add(label);
+                s.back();
+                sleep(1300);
+                if (!s.activePackage().contains("Alipay")) {
+                    s.home();
+                    sleep(1000);
                 }
-                if (s.click(n)) {
-                    claimed++;
+                if (!ensureOwnForest() || !openRewardPanel(s)) {
+                    return;
                 }
-                sleep(1400);
+                continue;
+            }
+
+            if (label.contains("领取")) {
+                claimed++;
+            } else {
+                browsed++;
+                sleep(6000);
+                s.back();
+                sleep(1500);
+                if (!s.isForestPage()) {
+                    s.back();
+                    sleep(1500);
+                }
+                if (!ensureOwnForest() || !openRewardPanel(s)) {
+                    return;
+                }
             }
         }
-        Logs.i("「领取」点击 " + claimed + " 次");
+        Logs.i("领取类 " + claimed + " 次，站内活动 " + browsed + " 条，跳过站外 " + skipped.size() + " 条");
 
-        if (Config.browseTasks && running && opened) {
-            browseTasks(s);
-        }
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);
     }
@@ -469,74 +514,4 @@ public class ForestEngine implements Runnable {
         return false;
     }
 
-    /**
-     * 做活动任务：点进去后立刻判断有没有跳出支付宝。
-     * 跳出 → 立即返回并永久跳过该项；没跳出 → 说明是支付宝内活动，停留几秒拿奖励。
-     */
-    private void browseTasks(ForestAccessibilityService s) {
-        java.util.Set<String> skipped = new java.util.HashSet<>();
-        int done = 0;
-        for (int i = 0; i < 6 && running; i++) {
-            List<AccessibilityNodeInfo> acts = s.findClickable("去看看", "逛一逛", "去参与", "立即领取");
-            AccessibilityNodeInfo picked = null;
-            String label = null;
-            for (AccessibilityNodeInfo c : acts) {
-                String l = ForestAccessibilityService.label(c);
-                if (l.contains("淘宝")) {
-                    continue; // 明显的站外活动，直接跳过
-                }
-                if (skipped.contains(l)) {
-                    continue;
-                }
-                picked = c;
-                label = l;
-                break;
-            }
-            if (picked == null) {
-                Logs.i("没有更多可做的「支付宝内」活动");
-                break;
-            }
-            Rect r = new Rect();
-            picked.getBoundsInScreen(r);
-            Logs.i("做任务：" + label + " @" + r.centerX() + "," + r.centerY());
-            s.click(picked);
-            sleep(1600);
-
-            String pkg = s.activePackage();
-            if (!pkg.contains("Alipay")) {
-                Logs.i("该活动跳出支付宝（" + pkg + "），立即返回并跳过：" + label);
-                skipped.add(label);
-                s.back();
-                sleep(1300);
-                if (!s.activePackage().contains("Alipay")) {
-                    s.home();
-                    sleep(1000);
-                }
-                if (!ensureOwnForest()) {
-                    return;
-                }
-                if (!openRewardPanel(s)) {
-                    return;
-                }
-                continue;
-            }
-
-            // 仍在支付宝内：停留取奖励后返回
-            sleep(6000);
-            s.back();
-            sleep(1500);
-            if (!s.isForestPage()) {
-                s.back();
-                sleep(1500);
-            }
-            if (!s.isForestPage() && !ensureOwnForest()) {
-                return;
-            }
-            done++;
-            if (!openRewardPanel(s)) {
-                return;
-            }
-        }
-        Logs.i("支付宝内活动完成 " + done + " 条，跳过站外活动 " + skipped.size() + " 条");
-    }
 }
