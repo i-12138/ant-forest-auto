@@ -16,7 +16,8 @@ public final class Pixels {
 
     /** 在区域里按 HSV 条件找出所有连通块，按面积从大到小返回其外接矩形。 */
     public static List<Rect> blobs(Bitmap bmp, Rect area,
-                                   float hueMin, float hueMax, float satMin, float valMin,
+                                   float hueMin, float hueMax,
+                                   float satMin, float satMax, float valMin,
                                    int minAreaPx, int step) {
         List<Rect> out = new ArrayList<>();
         if (bmp == null) {
@@ -42,7 +43,7 @@ public final class Pixels {
                 int c = bmp.getPixel(x0 + i * st, y0 + j * st);
                 Color.colorToHSV(c, hsv);
                 if (hsv[0] >= hueMin && hsv[0] <= hueMax
-                        && hsv[1] >= satMin && hsv[2] >= valMin) {
+                        && hsv[1] >= satMin && hsv[1] <= satMax && hsv[2] >= valMin) {
                     mask[j * sw + i] = true;
                 }
             }
@@ -115,7 +116,7 @@ public final class Pixels {
     /** 橙色「找能量」药丸中心；找不到返回 null。 */
     public static Point findEnergyButton(Bitmap bmp, int w, int h) {
         Rect area = new Rect((int) (w * 0.55), (int) (h * 0.58), w, (int) (h * 0.76));
-        List<Rect> found = blobs(bmp, area, 12f, 42f, 0.55f, 0.65f, 6000, 3);
+        List<Rect> found = blobs(bmp, area, 12f, 42f, 0.55f, 1.0f, 0.65f, 6000, 3);
         if (found.isEmpty()) {
             return null;
         }
@@ -129,7 +130,7 @@ public final class Pixels {
     /** 亮黄色「一键收」按钮中心；不存在（已收完）返回 null。 */
     public static Point findOneKeyButton(Bitmap bmp, int w, int h) {
         Rect area = new Rect((int) (w * 0.20), (int) (h * 0.52), (int) (w * 0.80), (int) (h * 0.66));
-        List<Rect> found = blobs(bmp, area, 36f, 62f, 0.55f, 0.85f, 6000, 3);
+        List<Rect> found = blobs(bmp, area, 36f, 62f, 0.55f, 1.0f, 0.85f, 6000, 3);
         if (found.isEmpty()) {
             return null;
         }
@@ -143,7 +144,7 @@ public final class Pixels {
     /** 底部左侧第三个白色圆钮（领奖励）中心；找不到返回 null。 */
     public static Point findRewardIcon(Bitmap bmp, int w, int h) {
         Rect area = new Rect(0, (int) (h * 0.60), (int) (w * 0.55), (int) (h * 0.75));
-        List<Rect> circles = blobs(bmp, area, 0f, 360f, 0f, 0.20f, 0.85f, 1500, 2);
+        List<Rect> circles = blobs(bmp, area, 0f, 360f, 0f, 0.22f, 0.85f, 1500, 2);
         if (circles.size() < 3) {
             return null;
         }
