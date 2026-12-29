@@ -64,6 +64,21 @@ adb shell ls /sdcard/Android/data/com.inkstone.antforest/files/frames/   # 调�
 adb shell cat /sdcard/Android/data/com.inkstone.antforest/files/tree.txt # 控件树（需先点按钮导出）
 ```
 
+## 定时任务（带随机延迟）
+
+App 首页「定时收取」区域：
+
+1. 点「设定每天执行时间」选一个基准时间（如 07:05）
+2. 填「随机延迟上限」（默认 15 分钟）
+3. 勾选「启用定时」
+
+实际执行时刻 = **基准时间 + 0~N 分钟随机延迟**，每天重新抽取，避免固定秒级触发被风控识别。实现要点：
+
+- `AlarmManager.setExactAndAllowWhileIdle` + `BroadcastReceiver`；开机（`BOOT_COMPLETED`）后自动恢复计划
+- 到点由 `LaunchActivity` 亮屏并请求解锁：锁屏状态下 MediaProjection 取不到画面，必须先解锁
+- 无障碍或截图授权失效时发通知提醒人工处理，不静默失败
+- 不论本次成功与否，都会立刻安排第二天的计划
+
 ## 真机验证记录（HUAWEI POT-AL00，Android 10，1080×2340）
 
 | 项目 | 结果 |

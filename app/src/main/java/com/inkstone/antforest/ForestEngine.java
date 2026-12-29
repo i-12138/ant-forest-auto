@@ -426,7 +426,9 @@ public class ForestEngine implements Runnable {
         java.util.Set<String> handled = new java.util.HashSet<>();
         int claimed = 0;
         int browsed = 0;
-        for (int i = 0; i < 8 && running; i++) {
+        int scrolls = 0;
+        int vitalityBefore = s.readNumberBelow("活力值");
+        for (int i = 0; i < 12 && running; i++) {
             AccessibilityNodeInfo picked = null;
             String label = null;
             String key = null;
@@ -451,6 +453,14 @@ public class ForestEngine implements Runnable {
                 break;
             }
             if (picked == null) {
+                // 列表可能需要往下滚才有更多活动
+                if (scrolls < 3) {
+                    scrolls++;
+                    Logs.i("当前屏没有可做的了，上滑第 " + scrolls + " 屏继续找");
+                    s.swipe(540, 1900, 540, 1100, 400);
+                    sleep(1500);
+                    continue;
+                }
                 Logs.i("没有更多可处理的奖励项");
                 break;
             }
@@ -493,7 +503,13 @@ public class ForestEngine implements Runnable {
                 }
             }
         }
-        Logs.i("领取类 " + claimed + " 次，站内活动 " + browsed + " 条，跳过站外 " + skipped.size() + " 条");
+        int vitalityAfter = s.readNumberBelow("活力值");
+        String delta = (vitalityBefore >= 0 && vitalityAfter >= 0)
+                ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
+                    + "（+" + (vitalityAfter - vitalityBefore) + "）")
+                : "";
+        Logs.i("领取类 " + claimed + " 次，站内活动 " + browsed + " 条，跳过站外 "
+                + skipped.size() + " 条" + delta);
 
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);

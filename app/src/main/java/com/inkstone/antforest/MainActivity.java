@@ -1,6 +1,7 @@
 package com.inkstone.antforest;
 
 import android.app.Activity;
+import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -9,24 +10,28 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.Locale;
 
-/** 控制台：开无障碍、授截图权限、启动/停止任务、抓控件树与调试截图。 */
+/** 控制台：权限、手动执行、定时计划、调试入口。 */
 public class MainActivity extends Activity implements Logs.Sink {
 
     private static final int REQ_CAPTURE = 1001;
     private static final int REQ_NOTIF = 1002;
 
     private TextView statusView;
+    private TextView scheduleView;
     private TextView logView;
     private ScrollView logScroll;
 
@@ -34,6 +39,11 @@ public class MainActivity extends Activity implements Logs.Sink {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setTitle("森林收割机");
+
+        // 开关状态从配置恢复
+        Config.collectFriends = Prefs.collectFriends(this);
+        Config.collectRewards = Prefs.collectRewards(this);
+        Config.browseTasks = Prefs.browseTasks(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -58,31 +68,83 @@ public class MainActivity extends Activity implements Logs.Sink {
                 Logs.i("打开无障碍设置失败: " + t);
             }
         }));
-
-        root.addView(button("② 授权截图（每次重启手机需重授）", v -> requestCapture()));
-
-        root.addView(button("③ 开始收能量", v -> ForestEngine.start(getApplicationContext())));
-
+        root.addView(button("② 授权截图（重启手机后需重授）", v -> requestCapture()));
+        root.addView(button("③ 立即收能量", v -> ForestEngine.start(getApplicationContext())));
         root.addView(button("停止", v -> ForestEngine.stop()));
 
         CheckBox cbFriends = new CheckBox(this);
         cbFriends.setText("收好友能量（找能量 + 一键收）");
         cbFriends.setChecked(Config.collectFriends);
-        cbFriends.setOnCheckedChangeListener((b, c) -> Config.collectFriends = c);
+        cbFriends.setOnCheckedChangeListener((b, c) -> {
+            Config.collectFriends = c;
+            Prefs.setCollectFriends(this, c);
+        });
         root.addView(cbFriends);
 
         CheckBox cbRewards = new CheckBox(this);
         cbRewards.setText("领「领奖励」里的每日奖励");
         cbRewards.setChecked(Config.collectRewards);
-        cbRewards.setOnCheckedChangeListener((b, c) -> Config.collectRewards = c);
+        cbRewards.setOnCheckedChangeListener((b, c) -> {
+            Config.collectRewards = c;
+            Prefs.setCollectRewards(this, c);
+        });
         root.addView(cbRewards);
 
         CheckBox cbTasks = new CheckBox(this);
-        cbTasks.setText("做「去看看/逛一逛」跳转任务（会离开支付宝几秒）");
+        cbTasks.setText("做「支付宝内」活动（站外的自动跳过）");
         cbTasks.setChecked(Config.browseTasks);
-        cbTasks.setOnCheckedChangeListener((b, c) -> Config.browseTasks = c);
+        cbTasks.setOnCheckedChangeListener((b, c) -> {
+            Config.browseTasks = c;
+            Prefs.setBrowseTasks(this, c);
+        });
         root.addView(cbTasks);
 
+        // ---------------- 定时 ----------------
+        TextView secTitle = new TextView(this);
+        secTitle.setText("定时收取");
+        secTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        secTitle.setPadding(0, dp(14), 0, dp(4));
+        root.addView(secTitle);
+
+        scheduleView = new TextView(this);
+        scheduleView.setTextSize(13);
+        scheduleView.setPadding(0, 0, 0, dp(6));
+        root.addView(scheduleView);
+
+        root.addView(button("设定每天执行时间", v -> pickTime()));
+
+        LinearLayout delayRow = new LinearLayout(this);
+        delayRow.setOrientation(LinearLayout.HORIZONTAL);
+        delayRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView delayLabel = new TextView(this);
+        delayLabel.setText("随机延迟上限（分钟）：");
+        delayLabel.setTextSize(13);
+        delayRow.addView(delayLabel);
+        EditText delayInput = new EditText(this);
+        delayInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        delayInput.setText(String.valueOf(Prefs.maxDelayMin(this)));
+        delayInput.setTextSize(13);
+        delayInput.setWidth(dp(90));
+        delayRow.addView(delayInput);
+        root.addView(delayRow);
+
+        CheckBox cbSched = new CheckBox(this);
+        cbSched.setText("启用定时（到点后随机延迟再执行）");
+        cbSched.setChecked(Prefs.schedEnabled(this));
+        cbSched.setOnCheckedChangeListener((b, c) -> {
+            Prefs.setSchedEnabled(this, c);
+            int delay = parseInt(delayInput.getText().toString(), 15);
+            Prefs.setMaxDelayMin(this, delay);
+            if (c) {
+                Scheduler.schedule(this);
+            } else {
+                Scheduler.cancel(this);
+            }
+            render();
+        });
+        root.addView(cbSched);
+
+        // ---------------- 调试 ----------------
         root.addView(button("抓取控件树（调试）", v -> {
             ForestAccessibilityService s = ForestAccessibilityService.get();
             if (s == null) {
@@ -91,14 +153,13 @@ public class MainActivity extends Activity implements Logs.Sink {
             }
             s.dumpTree();
         }));
-
         root.addView(button("保存一帧调试截图（调试）", v -> saveDebugShot()));
 
         TextView hint = new TextView(this);
         hint.setTextSize(11);
         hint.setTextColor(Color.GRAY);
         hint.setPadding(0, dp(8), 0, dp(6));
-        hint.setText("日志同时输出到 logcat（tag: AntForest）。控件树 = files/tree.txt；调试截图 = 外部私有目录 shots/。");
+        hint.setText("日志同时输出到 logcat（tag: AntForest）。定时执行需要：无障碍已开 + 截图授权有效 + 手机能解锁。");
         root.addView(hint);
 
         logView = new TextView(this);
@@ -122,6 +183,31 @@ public class MainActivity extends Activity implements Logs.Sink {
         }
         render();
         Logs.addSink(this);
+
+        // 若已启用定时但没有登记下一次时间，补登记
+        if (Prefs.schedEnabled(this) && Prefs.nextTrigger(this) <= 0) {
+            Scheduler.schedule(this);
+        }
+    }
+
+    private void pickTime() {
+        TimePickerDialog d = new TimePickerDialog(this, (view, hour, minute) -> {
+            Prefs.setTime(this, hour, minute);
+            Logs.i(String.format(Locale.US, "定时时间设为 %02d:%02d", hour, minute));
+            if (Prefs.schedEnabled(this)) {
+                Scheduler.schedule(this);
+            }
+            render();
+        }, Prefs.hour(this), Prefs.minute(this), true);
+        d.show();
+    }
+
+    private int parseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Throwable t) {
+            return def;
+        }
     }
 
     private void requestCapture() {
@@ -200,9 +286,21 @@ public class MainActivity extends Activity implements Logs.Sink {
     private void render() {
         boolean acc = ForestAccessibilityService.get() != null;
         boolean cap = ScreenCaptureService.isReady();
-        statusView.setText("无障碍：" + (acc ? "已连接" : "未连接")
-                + " ｜ 屏幕采集：" + (cap ? "就绪" : "未就绪")
+        String ver = "?";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        statusView.setText("版本 " + ver
+                + " ｜ 无障碍：" + (acc ? "已连接" : "未连接")
+                + " ｜ 采集：" + (cap ? "就绪" : "未就绪")
                 + " ｜ 任务：" + (ForestEngine.isRunning() ? "运行中" : "空闲"));
+
+        String base = String.format(Locale.US, "%02d:%02d", Prefs.hour(this), Prefs.minute(this));
+        scheduleView.setText("基准时间 " + base
+                + " ｜ 随机延迟 0~" + Prefs.maxDelayMin(this) + " 分钟"
+                + "\n下次执行：" + (Prefs.schedEnabled(this) ? Scheduler.describeNext(this) : "未启用"));
+
         StringBuilder sb = new StringBuilder();
         for (String line : Logs.snapshot()) {
             sb.append(line).append('\n');

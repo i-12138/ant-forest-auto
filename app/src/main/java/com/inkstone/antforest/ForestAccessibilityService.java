@@ -254,6 +254,38 @@ public class ForestAccessibilityService extends AccessibilityService {
         return clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不", "关闭奖励弹窗");
     }
 
+    /** 读取某个标签下方最近的纯数字（例如「我的活力值」下面的数值）。找不到返回 -1。 */
+    public int readNumberBelow(String anchor) {
+        int anchorY = -1;
+        for (AccessibilityNodeInfo n : textNodes()) {
+            if (label(n).contains(anchor)) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                anchorY = r.centerY();
+                break;
+            }
+        }
+        if (anchorY < 0) {
+            return -1;
+        }
+        int bestY = Integer.MAX_VALUE;
+        int value = -1;
+        for (AccessibilityNodeInfo n : textNodes()) {
+            CharSequence cs = n.getText();
+            String t = cs == null ? "" : cs.toString().trim();
+            if (!t.matches("\\d{1,7}")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.centerY() > anchorY && r.centerY() < anchorY + 500 && r.centerY() < bestY) {
+                bestY = r.centerY();
+                value = Integer.parseInt(t);
+            }
+        }
+        return value;
+    }
+
     /** 导出控件树到 files/tree.txt。 */
     public String dumpTree() {
         StringBuilder sb = new StringBuilder();
