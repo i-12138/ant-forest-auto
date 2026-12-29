@@ -108,9 +108,13 @@ public class ForestEngine implements Runnable {
             if (Config.collectFriends && running) {
                 collectFriends();
             }
-            // 奖励面板：三个开关（每日奖励 / 站内活动 / 去抽奖）任意一个要处理就打开，
+            // ④ 去抽奖：森林首页右上角「1t」挂件进入的独立抽奖页（不在领奖励面板里）
+            if (Config.drawTasks && running) {
+                collectDrawActivity();
+            }
+            // 奖励面板：② 每日奖励 / ③ 站内活动 任一要处理就打开，
             // 全关时完全不打开面板（这也是"勾选起作用"的关键）
-            if ((Config.collectRewards || Config.browseTasks || Config.drawTasks) && running) {
+            if ((Config.collectRewards || Config.browseTasks) && running) {
                 collectRewards();
             }
             Logs.i("=== 任务结束：共点能量球 " + ballTaps + " 个，用时 "
@@ -616,11 +620,11 @@ public class ForestEngine implements Runnable {
     // ------------------------------------------------------------ 领奖励
 
     /**
-     * 奖励面板：三个开关互不影响，逐条分类处理。
+     * 奖励面板：② ③ 两个开关互不影响。
      *   ② 每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
-     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内（**不含抽奖**）
-     *   ④ 去抽奖   = 「去抽奖」这类抽奖入口，进去后连点「立即抽奖 / 收下奖励」
-     * 三个都关时本方法不会被调用（见 run()）。
+     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内
+     * 抽奖（④）不在这里 —— 真实入口是森林首页右上角「1t」挂件，见 collectDrawActivity()。
+     * 两个都关时本方法不会被调用（见 run()）。
      */
     private void collectRewards() {
         ForestAccessibilityService s = svc();
@@ -629,10 +633,8 @@ public class ForestEngine implements Runnable {
         }
         final boolean daily = Config.collectRewards;
         final boolean activity = Config.browseTasks;
-        final boolean draw = Config.drawTasks;
         Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
-                + "，支付宝内活动=" + (activity ? "做" : "不做")
-                + "，去抽奖=" + (draw ? "做" : "不做"));
+                + "，支付宝内活动=" + (activity ? "做" : "不做"));
 
         // 「领奖励」只在"自己的"森林里有，先回到自己的森林
         if (!ensureOwnForest()) {
@@ -653,7 +655,6 @@ public class ForestEngine implements Runnable {
         java.util.Set<String> handled = new java.util.HashSet<>();
         int claimed = 0;
         int browsed = 0;
-        int drew = 0;
         int skippedOutside = 0;
         int scrolls = 0;
         int vitalityBefore = s.readNumberBelow("活力值");
@@ -662,7 +663,7 @@ public class ForestEngine implements Runnable {
             String label = null;
             String key = null;
             int kind = KIND_NONE;
-            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "抽奖")) {
+            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与")) {
                 String l = ForestAccessibilityService.label(n);
                 if (l.contains("已领取") || l.contains("已参与") || l.contains("淘宝")
                         || skipped.contains(l)) {
@@ -674,9 +675,6 @@ public class ForestEngine implements Runnable {
                 }
                 if (k2 == KIND_BROWSE && !activity) {
                     continue;   // 关掉「站内活动」：浏览类一律不动
-                }
-                if (k2 == KIND_DRAW && !draw) {
-                    continue;   // 关掉「去抽奖」：抽奖类一律不动
                 }
                 Rect rr = new Rect();
                 n.getBoundsInScreen(rr);
@@ -740,23 +738,8 @@ public class ForestEngine implements Runnable {
                         return;
                     }
                 }
-            } else if (kind == KIND_DRAW) {
-                // ④ 去抽奖：只处理抽奖入口，进去后连点「立即抽奖 / 收下奖励」
-                drew++;
-                int taps = drawIfPossible(label);
-                Logs.i("[抽奖] " + label + " 抽奖点击 " + taps + " 次");
-                sleep(1500);
-                s.back();
-                sleep(1500);
-                if (!s.isForestPage()) {
-                    s.back();
-                    sleep(1200);
-                }
-                if (!ensureOwnForest() || !openRewardPanel(s)) {
-                    return;
-                }
             } else {
-                // ③ 站内活动：只浏览，不再掺抽奖（抽奖已由 ④ 独立负责）
+                // ③ 站内活动：只浏览
                 browsed++;
                 sleep(4000);
                 s.back();
@@ -776,44 +759,23 @@ public class ForestEngine implements Runnable {
                     + "（+" + (vitalityAfter - vitalityBefore) + "）")
                 : "";
         Logs.i("[奖励] 每日奖励 " + claimed + " 次，站内活动 " + browsed
-                + " 条，去抽奖 " + drew + " 个，站外跳过 "
-                + skippedOutside + " 条" + delta);
+                + " 条，站外跳过 " + skippedOutside + " 条" + delta);
 
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);
     }
 
-    /** 奖励面板条目的三类：领取(②) / 浏览(③) / 抽奖(④)。 */
+    /** 奖励面板条目只有两类：领取(②) / 浏览(③)。抽奖不在此面板，见 collectDrawActivity()。 */
     private static final int KIND_NONE = -1;
     private static final int KIND_CLAIM = 0;
     private static final int KIND_BROWSE = 1;
-    private static final int KIND_DRAW = 2;
 
-    /**
-     * 分类规则（顺序很重要）：
-     *  1) 含「抽奖」→ ④ 去抽奖（去抽奖 / 立即抽奖 / 收下奖励）
-     *  2) 「领取」且不带跳转词 → ② 每日奖励
-     *  3) 其余（去看看 / 逛一逛 / 去参与）→ ③ 站内活动
-     */
     private static int classify(String label) {
-        if (label.contains("抽奖")) {
-            return KIND_DRAW;
-        }
-        if (isDirectClaim(label)) {
-            return KIND_CLAIM;
-        }
-        return KIND_BROWSE;
+        return isDirectClaim(label) ? KIND_CLAIM : KIND_BROWSE;
     }
 
     private static String kindName(int kind) {
-        switch (kind) {
-            case KIND_CLAIM:
-                return "每日奖励";
-            case KIND_DRAW:
-                return "去抽奖";
-            default:
-                return "站内活动";
-        }
+        return kind == KIND_CLAIM ? "每日奖励" : "站内活动";
     }
 
     /** 面板里"点了就直接到账"的按钮（不会离开面板）。 */
@@ -825,42 +787,159 @@ public class ForestEngine implements Runnable {
                 && !label.contains("去参与") && !label.contains("去抽奖");
     }
 
+    // ------------------------------------------------------------ ④ 去抽奖
+
     /**
-     * 森林寻宝抽奖：底部大按钮在「立即抽奖 → 收下奖励」之间切换，
-     * 收下后回到奖励面板。这里连续点，直到按钮消失或用完次数。
+     * ④ 去抽奖：真实入口是**森林首页右上角的「1t」挂件**（红色角标显示剩余次数，下面写「还剩 N 天」），
+     * 点进去是一个画布渲染的抽奖页（"还有 N 次机会" + 大黄按钮"立即抽奖 / 去抽奖"）。
+     *
+     * 之前的实现跑错地方了：在「领奖励」面板里找「去抽奖」文字——那个面板里根本没有抽奖入口，
+     * 真正的抽奖机会显示在首页挂件上（实测今天还有 3 次，面板里一个字都搜不到）。
+     *
+     * 流程：回自己森林 → 点挂件 → 校验确实进了抽奖页（能读到"还有 N 次机会"）→
+     * 反复点大黄按钮（一次连抽会用完剩余次数）→ 次数为 0 或无变化即退出 → 返回森林。
      */
-    private int drawIfPossible(String tag) {
+    private void collectDrawActivity() {
         ForestAccessibilityService s = svc();
         if (s == null) {
-            return 0;
+            return;
         }
+        if (!ensureOwnForest()) {
+            Logs.i("[抽奖] 回不到自己的森林，跳过");
+            return;
+        }
+        saveFrame("20_forest_before_draw");
+        int entryX = Math.round(Config.drawEntryX * scaleX);
+        int entryY = Math.round(Config.drawEntryY * scaleY);
+        Logs.i("[抽奖] 点森林首页右上角「1t」挂件 @" + entryX + "," + entryY);
+        s.tap(entryX, entryY);
+        sleep(4000);
+
+        int chances = readDrawChances(s);
+        if (chances < 0) {
+            Logs.i("[抽奖] 没读到「还有 N 次机会」，可能没进抽奖页，放弃（避免乱点）");
+            saveFrame("21_draw_page_fail");
+            // 万一已经跳过去了，退回来
+            if (!s.isForestPage()) {
+                s.back();
+                sleep(1500);
+            }
+            return;
+        }
+        Logs.i("[抽奖] 已进入抽奖页，剩余 " + chances + " 次（" + s.forestTitle() + "）");
+        saveFrame("22_draw_page");
+        if (chances == 0) {
+            Logs.i("[抽奖] 今天没有抽奖机会，退出");
+            leaveDrawPage(s);
+            return;
+        }
+
         int taps = 0;
-        int emptyRounds = 0;
-        for (int i = 0; i < Config.drawTaps && running; i++) {
-            Bitmap bmp = ScreenCaptureService.grab();
-            if (bmp == null) {
+        for (int round = 1; round <= 6 && running; round++) {
+            chances = readDrawChances(s);
+            if (chances == 0) {
                 break;
             }
-            Point p = Pixels.findDrawButton(bmp, bmp.getWidth(), bmp.getHeight());
-            bmp.recycle();
+            Point p = findBigYellowButton();
             if (p == null) {
-                // 抽奖时页面有动画，单次没识别到不算结束
-                if (++emptyRounds >= 2) {
-                    break;
-                }
-                sleep(1200);
-                continue;
+                p = new Point(Math.round(Config.drawPanelX * scaleX),
+                        Math.round(Config.drawPanelY * scaleY));
+                Logs.i("[抽奖] 没识别到大黄按钮，用参考坐标 " + p.x + "," + p.y);
+            } else {
+                Logs.i("[抽奖] 定位到大黄按钮 @" + p.x + "," + p.y);
             }
-            emptyRounds = 0;
-            Logs.i("[抽奖] " + tag + " 点击抽奖按钮 @" + p.x + "," + p.y);
             s.tap(p.x, p.y);
             taps++;
-            sleep(2600);
+            sleep(4000);
+            int after = readDrawChances(s);
+            Logs.i("[抽奖] 第 " + round + " 次点击后：剩余 " + (after < 0 ? "未知" : after + " 次"));
+            if (after < 0) {
+                break;   // 页面结构变了（可能弹了结果页），交给下一轮/退出处理
+            }
+            if (after >= chances) {
+                Logs.i("[抽奖] 次数没有减少，判定本轮抽完了");
+                break;
+            }
         }
-        if (taps > 0) {
-            Logs.i("[抽奖] 本次共点击 " + taps + " 次（含收下奖励）");
+        saveFrame("23_draw_done");
+        Logs.i("[抽奖] 本轮抽奖结束：点击 " + taps + " 次，剩余 "
+                + (readDrawChances(s) < 0 ? "未知" : readDrawChances(s) + " 次"));
+        leaveDrawPage(s);
+    }
+
+    /** 从抽奖页退回森林。 */
+    private void leaveDrawPage(ForestAccessibilityService s) {
+        s.back();
+        sleep(1500);
+        if (!s.isForestPage()) {
+            s.back();
+            sleep(1500);
         }
-        return taps;
+        if (!s.isForestPage()) {
+            ensureForest();
+        }
+        Logs.i("[抽奖] 已返回森林页");
+    }
+
+    /** 读「还有 N 次机会」；读不到返回 -1。 */
+    private int readDrawChances(ForestAccessibilityService s) {
+        if (s == null) {
+            return -1;
+        }
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("还有\\s*(\\d+)\\s*次机会");
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = ForestAccessibilityService.label(n).replace(" ", "");
+            java.util.regex.Matcher m = p.matcher(t);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        // 拆成三个节点的写法：还有 / 3 / 次机会
+        int anchorY = -1;
+        int anchorX = -1;
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = ForestAccessibilityService.label(n).trim();
+            if (t.equals("还有") || t.startsWith("还有")) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                anchorY = r.centerY();
+                anchorX = r.centerX();
+                break;
+            }
+        }
+        if (anchorY < 0) {
+            return -1;
+        }
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            CharSequence cs = n.getText();
+            String t = cs == null ? "" : cs.toString().trim();
+            if (!t.matches("\\d{1,2}")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (Math.abs(r.centerY() - anchorY) < 60 && r.centerX() > anchorX - 40) {
+                try {
+                    return Integer.parseInt(t);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 抽奖页下半部的大黄按钮（立即抽奖 / 去抽奖）。 */
+    private Point findBigYellowButton() {
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return null;
+        }
+        Point p = Pixels.findBigYellowButton(bmp, bmp.getWidth(), bmp.getHeight());
+        bmp.recycle();
+        return p;
     }
 
     /** 打开奖励面板（定位失败则用兜底坐标）。 */

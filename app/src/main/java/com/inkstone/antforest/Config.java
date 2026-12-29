@@ -18,6 +18,14 @@ public final class Config {
     public static int findEnergyX = 936;
     public static int findEnergyY = 1572;
 
+    /** ④ 去抽奖：森林首页右上角「1t」挂件中心（红色角标显示剩余次数，下面写「还剩 N 天」）。 */
+    public static int drawEntryX = 915;
+    public static int drawEntryY = 455;
+
+    /** ④ 去抽奖：抽奖页里那颗大黄按钮的参考中心（识别失败时兜底）。 */
+    public static int drawPanelX = 540;
+    public static int drawPanelY = 1680;
+
     /** 「一键收」按钮中心（仅好友森林有）。 */
     public static int oneKeyX = 539;
     public static int oneKeyY = 1392;

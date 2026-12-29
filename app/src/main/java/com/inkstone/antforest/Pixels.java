@@ -163,16 +163,19 @@ public final class Pixels {
     }
 
     /**
-     * 森林寻宝抽奖页底部的大黄按钮（「立即抽奖」/「收下奖励」）中心；没有则返回 null。
-     * 实测 1080 宽下 bbox 约 (285,1582)-(794,1716)：宽 509、高 134、宽高比 3.8。
+     * 抽奖页（森林首页「1t」挂件进去的那页）下半部的大黄按钮中心；没有则返回 null。
+     *
+     * 实测两处都一样：底部任务面板里的「去抽奖」bbox 约 (285,1600)-(795,1760)（宽 510、高 160、宽高比 3.2），
+     * 主页面上的「立即抽奖」比它更扁一点。这里只要求"亮黄、够宽、够扁"，两者都能命中。
      */
-    public static Point findDrawButton(Bitmap bmp, int w, int h) {
-        Rect area = new Rect(0, (int) (h * 0.55), w, (int) (h * 0.82));
-        List<Rect> found = blobs(bmp, area, 32f, 58f, 0.55f, 1.0f, 0.80f, 20000, 3);
+    public static Point findBigYellowButton(Bitmap bmp, int w, int h) {
+        Rect area = new Rect((int) (w * 0.10), (int) (h * 0.55), (int) (w * 0.90), (int) (h * 0.82));
+        List<Rect> found = blobs(bmp, area, 40f, 62f, 0.60f, 1.0f, 0.85f, 15000, 3);
         for (Rect r : found) {
-            if (r.width() > w * 0.28 && r.width() < w * 0.85
-                    && r.height() > h * 0.03 && r.height() < h * 0.10
-                    && r.width() > r.height() * 2.5) {
+            float aspect = r.height() == 0 ? 0 : (float) r.width() / r.height();
+            if (r.width() > w * 0.25 && r.width() < w * 0.90
+                    && r.height() > h * 0.03 && r.height() < h * 0.12
+                    && aspect > 2.2f) {
                 return new Point(r.centerX(), r.centerY());
             }
         }

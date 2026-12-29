@@ -120,13 +120,13 @@ public class MainActivity extends Activity implements Logs.Sink {
         root.addView(cbTasks);
 
         CheckBox cbDraw = new CheckBox(this);
-        cbDraw.setText("④ 去抽奖");
+        cbDraw.setText("④ 去抽奖（森林首页右上角「1t」抽奖页）");
         cbDraw.setChecked(Config.drawTasks);
         cbDraw.setOnCheckedChangeListener((b, c) -> {
             Config.drawTasks = c;
             Prefs.setDrawTasks(this, c);
-            Logs.i(c ? "已开启：去抽奖（进「去抽奖」活动页，连点「立即抽奖 / 收下奖励」直到按钮消失）"
-                     : "已关闭：不点任何抽奖入口");
+            Logs.i(c ? "已开启：去抽奖（点首页「1t」挂件进抽奖页，有大黄按钮就点，直到次数用完）"
+                     : "已关闭：不进抽奖页");
         });
         root.addView(cbDraw);
 
@@ -135,9 +135,10 @@ public class MainActivity extends Activity implements Logs.Sink {
         fnHint.setTextColor(Color.GRAY);
         fnHint.setText("界限说明："
                 + "\n• ② 只处理「领取」这类点了就直接到账、不离开面板的按钮；"
-                + "\n• ③ 只处理「去看看 / 逛一逛 / 去参与」这类浏览型活动，跳出支付宝立即返回并跳过（不含抽奖）；"
-                + "\n• ④ 专门处理「去抽奖」：进抽奖页后反复点「立即抽奖 / 收下奖励」，按钮消失或次数用完即回面板；"
-                + "\n• ②③④ 全关 → 完全不打开奖励面板；只开 ④ → 面板照开，只做抽奖，一个「领取」都不点。");
+                + "\n• ③ 只处理「去看看 / 逛一逛 / 去参与」这类浏览型活动，跳出支付宝立即返回并跳过；"
+                + "\n• ④ 走独立的抽奖页：森林首页右上角「1t」挂件（红色角标是剩余次数）→ 页内大黄按钮连抽，"
+                + "「还有 N 次机会」读到 0 或次数不再减少就返回森林；"
+                + "\n• ②③ 全关 → 不打开奖励面板；④ 关 → 完全不进抽奖页，两者互不影响。");
         fnHint.setPadding(0, dp(2), 0, dp(6));
         root.addView(fnHint);
 
