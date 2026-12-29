@@ -84,6 +84,37 @@ public final class Pixels {
         return out;
     }
 
+    /**
+     * 两张截图的差异比例（0~1），只看纵向 topRatio~bottomRatio 这一段（默认取转盘主体区域）。
+     * 用来判断"点皮肤标签后画面是否真的换了"——皮肤标签是画布画的，控件树里没有文字。
+     */
+    public static float diffRatio(Bitmap a, Bitmap b, int step, float topRatio, float bottomRatio) {
+        if (a == null || b == null) {
+            return 1f;
+        }
+        int w = Math.min(a.getWidth(), b.getWidth());
+        int h = Math.min(a.getHeight(), b.getHeight());
+        int y0 = (int) (h * topRatio);
+        int y1 = (int) (h * bottomRatio);
+        int st = Math.max(1, step);
+        int differ = 0;
+        int total = 0;
+        for (int y = y0; y < y1; y += st) {
+            for (int x = 0; x < w; x += st) {
+                int p = a.getPixel(x, y);
+                int q = b.getPixel(x, y);
+                int dr = Math.abs(((p >> 16) & 0xFF) - ((q >> 16) & 0xFF));
+                int dg = Math.abs(((p >> 8) & 0xFF) - ((q >> 8) & 0xFF));
+                int db = Math.abs((p & 0xFF) - (q & 0xFF));
+                total++;
+                if (dr + dg + db > 60) {
+                    differ++;
+                }
+            }
+        }
+        return total == 0 ? 0f : (float) differ / total;
+    }
+
     /** 区域里某颜色的占比（0~1），用于判断按钮是否处于可点状态。 */
     public static float ratio(Bitmap bmp, Rect rect,
                               float hueMin, float hueMax, float satMin, float valMin) {

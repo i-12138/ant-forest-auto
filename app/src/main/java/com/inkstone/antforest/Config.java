@@ -26,6 +26,18 @@ public final class Config {
     public static int drawPanelX = 540;
     public static int drawPanelY = 1680;
 
+    /**
+     * ④ 去抽奖：皮肤标签的候选点击位置（基准 1080x2340）。
+     * 标签是画布画的、控件树里没有文字，只能按位置点；点完用画面差异判断是否真的切了皮肤。
+     */
+    public static int[][] drawSkinTabs = {{315, 240}, {650, 215}};
+
+    /** 切换皮肤后画面差异阈值，低于它认为"没切换"（或本来就只有这一个皮肤）。 */
+    public static float drawSkinSwitchDiff = 0.15f;
+
+    /** 最多处理几个皮肤，防止来回抖动。 */
+    public static int drawMaxSkins = 3;
+
     /** 「一键收」按钮中心（仅好友森林有）。 */
     public static int oneKeyX = 539;
     public static int oneKeyY = 1392;

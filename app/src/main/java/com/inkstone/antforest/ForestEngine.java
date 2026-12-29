@@ -793,11 +793,12 @@ public class ForestEngine implements Runnable {
      * ④ 去抽奖：真实入口是**森林首页右上角的「1t」挂件**（红色角标显示剩余次数，下面写「还剩 N 天」），
      * 点进去是一个画布渲染的抽奖页（"还有 N 次机会" + 大黄按钮"立即抽奖 / 去抽奖"）。
      *
-     * 之前的实现跑错地方了：在「领奖励」面板里找「去抽奖」文字——那个面板里根本没有抽奖入口，
-     * 真正的抽奖机会显示在首页挂件上（实测今天还有 3 次，面板里一个字都搜不到）。
+     * 两条真机约束（2026-12-29 23:01 实测）：
+     *  1) **每个皮肤是独立的机会池**：切到「冰雪大世界」后又是「还有0次机会」，而且签到按钮重新出现；
+     *  2) 皮肤标签是画布画的，控件树里没有「装扮」这类文字，只能按位置点 + 用画面差异判断是否切换成功。
      *
-     * 流程：回自己森林 → 点挂件 → 校验确实进了抽奖页（能读到"还有 N 次机会"）→
-     * 反复点大黄按钮（一次连抽会用完剩余次数）→ 次数为 0 或无变化即退出 → 返回森林。
+     * 所以流程是：进页后先处理当前皮肤；再依次点候选标签位置，**只有画面真的变了**才认为切到了另一个皮肤，
+     * 然后同样处理。每个皮肤只做「每日签到」这一个任务（不点去兑换 / 去逛逛 / 去看看），再连抽到 0 次。
      */
     private void collectDrawActivity() {
         ForestAccessibilityService s = svc();
@@ -815,25 +816,81 @@ public class ForestEngine implements Runnable {
         s.tap(entryX, entryY);
         sleep(4000);
 
-        int chances = readDrawChances(s);
-        if (chances < 0) {
+        if (readDrawChances(s) < 0) {
             Logs.i("[抽奖] 没读到「还有 N 次机会」，可能没进抽奖页，放弃（避免乱点）");
             saveFrame("21_draw_page_fail");
-            // 万一已经跳过去了，退回来
             if (!s.isForestPage()) {
                 s.back();
                 sleep(1500);
             }
             return;
         }
-        Logs.i("[抽奖] 已进入抽奖页，剩余 " + chances + " 次（" + s.forestTitle() + "）");
         saveFrame("22_draw_page");
+
+        int skins = 0;
+        // 1) 当前皮肤
+        skins++;
+        Logs.i("[抽奖] --- 皮肤 " + skins + "（当前显示）---");
+        doOneSkin(s, "当前");
+
+        // 2) 依次尝试候选标签位置，画面明显变化才算切到了另一个皮肤
+        for (int i = 0; i < Config.drawSkinTabs.length && running; i++) {
+            int tx = Math.round(Config.drawSkinTabs[i][0] * scaleX);
+            int ty = Math.round(Config.drawSkinTabs[i][1] * scaleY);
+            Bitmap before = ScreenCaptureService.grab();
+            Logs.i("[抽奖] 尝试切换皮肤：点 @ " + tx + "," + ty);
+            s.tap(tx, ty);
+            sleep(2500);
+            Bitmap after = ScreenCaptureService.grab();
+            float diff = (before != null && after != null)
+                    ? Pixels.diffRatio(before, after, 8, 0.12f, 0.55f) : 1f;
+            if (before != null) {
+                before.recycle();
+            }
+            if (after != null) {
+                after.recycle();
+            }
+            Logs.i("[抽奖] 画面差异 " + String.format(java.util.Locale.US, "%.3f", diff));
+            if (diff < Config.drawSkinSwitchDiff) {
+                Logs.i("[抽奖] 画面没变，说明没有第二个皮肤（或已是该皮肤）");
+                continue;
+            }
+            if (readDrawChances(s) < 0) {
+                Logs.i("[抽奖] 切换后读不到次数，跳过这个皮肤");
+                continue;
+            }
+            skins++;
+            if (skins > Config.drawMaxSkins) {
+                Logs.i("[抽奖] 已处理 " + Config.drawMaxSkins + " 个皮肤，停止");
+                break;
+            }
+            Logs.i("[抽奖] --- 皮肤 " + skins + "（已切换）---");
+            doOneSkin(s, "切换后");
+        }
+        Logs.i("[抽奖] 共处理 " + skins + " 个皮肤");
+        saveFrame("24_draw_all_done");
+        leaveDrawPage(s);
+    }
+
+    /**
+     * 处理当前皮肤：只做「每日签到」→ 连点大黄按钮抽到 0 次。
+     */
+    private void doOneSkin(ForestAccessibilityService s, String tag) {
+        int before = readDrawChances(s);
+        Logs.i("[抽奖] " + tag + "：进入时剩余 " + (before < 0 ? "未知" : before + " 次"));
+        // 只做每日签到（其它任务一律不点）
+        if (tapDailySignIn(s)) {
+            sleep(3000);
+            int after = readDrawChances(s);
+            Logs.i("[抽奖] " + tag + "：签到后剩余 " + (after < 0 ? "未知" : after + " 次"));
+        } else {
+            Logs.i("[抽奖] " + tag + "：没有可点的「签到」（今天已签过）");
+        }
+        int chances = readDrawChances(s);
         if (chances == 0) {
-            Logs.i("[抽奖] 今天没有抽奖机会，退出");
-            leaveDrawPage(s);
+            Logs.i("[抽奖] " + tag + "：0 次机会，不抽");
             return;
         }
-
         int taps = 0;
         for (int round = 1; round <= 6 && running; round++) {
             chances = readDrawChances(s);
@@ -852,19 +909,40 @@ public class ForestEngine implements Runnable {
             taps++;
             sleep(4000);
             int after = readDrawChances(s);
-            Logs.i("[抽奖] 第 " + round + " 次点击后：剩余 " + (after < 0 ? "未知" : after + " 次"));
+            Logs.i("[抽奖] " + tag + "：第 " + round + " 次抽奖后剩余 "
+                    + (after < 0 ? "未知" : after + " 次"));
             if (after < 0) {
-                break;   // 页面结构变了（可能弹了结果页），交给下一轮/退出处理
+                break;
             }
             if (after >= chances) {
-                Logs.i("[抽奖] 次数没有减少，判定本轮抽完了");
+                Logs.i("[抽奖] " + tag + "：次数没有减少，判定抽完");
                 break;
             }
         }
-        saveFrame("23_draw_done");
-        Logs.i("[抽奖] 本轮抽奖结束：点击 " + taps + " 次，剩余 "
-                + (readDrawChances(s) < 0 ? "未知" : readDrawChances(s) + " 次"));
-        leaveDrawPage(s);
+        Logs.i("[抽奖] " + tag + "：共点击 " + taps + " 次");
+    }
+
+    /**
+     * 只点「每日签到」那一行的「签到」按钮。
+     * 行标签是「每日签到」，按钮文案是「签到」；签过之后整行会消失。
+     */
+    private boolean tapDailySignIn(ForestAccessibilityService s) {
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            if (!t.equals("签到")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (s.tap(r.centerX(), r.centerY())) {
+                Logs.i("[抽奖] 已点「每日签到」@" + r.centerX() + "," + r.centerY());
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 从抽奖页退回森林。 */
