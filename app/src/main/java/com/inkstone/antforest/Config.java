@@ -46,6 +46,8 @@ public final class Config {
     public static long tapIntervalMs = 320;
     /** 是否保存调试帧（存到外部私有目录 frames/，便于核对识别效果）。 */
     public static boolean saveDebugFrames = true;
+    /** 一次收取期间保持屏幕点亮的时长（分钟）；结束会立即松开。 */
+    public static int screenOnMinutes = 8;
 
     public static EnergyBallDetector.Params ballParams() {
         EnergyBallDetector.Params p = new EnergyBallDetector.Params();

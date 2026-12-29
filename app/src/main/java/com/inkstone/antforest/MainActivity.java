@@ -146,7 +146,7 @@ public class MainActivity extends Activity implements Logs.Sink {
 
         // ---------------- 免锁屏 ----------------
         TextView secLock = new TextView(this);
-        secLock.setText("免锁屏（定时执行前先打开）");
+        secLock.setText("免锁屏（取消锁屏，屏幕可正常熄灭）");
         secLock.setTypeface(Typeface.DEFAULT_BOLD);
         secLock.setPadding(0, dp(14), 0, dp(4));
         root.addView(secLock);
@@ -154,27 +154,32 @@ public class MainActivity extends Activity implements Logs.Sink {
         TextView lockState = new TextView(this);
         lockState.setTextSize(13);
         lockState.setPadding(0, 0, 0, dp(6));
-        lockState.setText(KeepAwakeService.isRunning()
-                ? "当前：已开启（屏幕常亮，不会自动锁屏）"
-                : "当前：已关闭（屏幕会正常自动熄灭）");
+        lockState.setText("当前：" + NoLock.describe(this));
         root.addView(lockState);
 
         root.addView(button("切换免锁屏（开 / 关）", v -> {
-            if (KeepAwakeService.isRunning()) {
-                KeepAwakeService.stop(this);
-                Logs.i("免锁屏：已关闭");
-            } else {
-                KeepAwakeService.start(this);
-                Logs.i("免锁屏：已开启");
+            boolean turnOn = !NoLock.isOn(this);
+            String err = NoLock.set(this, turnOn);
+            String msg = err == null
+                    ? (turnOn ? "免锁屏：已开启（屏幕可正常熄灭，唤醒后不用解锁）"
+                              : "免锁屏：已关闭（唤醒需要解锁）")
+                    : err;
+            lockState.setText("当前：" + NoLock.describe(this) + (err == null ? "" : "\n" + err));
+            try {
+                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
             }
-            new android.os.Handler(getMainLooper()).postDelayed(this::render, 600);
-            new android.os.Handler(getMainLooper()).postDelayed(
-                    () -> lockState.setText(KeepAwakeService.isRunning()
-                            ? "当前：已开启（屏幕常亮，不会自动锁屏）"
-                            : "当前：已关闭（屏幕会正常自动熄灭）"), 700);
+            render();
         }));
 
-        root.addView(button("在桌面创建「免锁屏」快捷开关", v -> pinShortcut()));
+        TextView lockHint = new TextView(this);
+        lockHint.setTextSize(11);
+        lockHint.setTextColor(Color.GRAY);
+        lockHint.setText("说明：系统规定只有「未设置锁屏密码」时才能完全关闭锁屏。"
+                + "若显示被忽略，请到 设置 → 安全 → 锁屏密码 里选「无」。"
+                + "定时到点时程序会自动点亮屏幕并在收取结束后松开，平时屏幕正常熄灭，不额外耗电。");
+        lockHint.setPadding(0, dp(4), 0, dp(8));
+        root.addView(lockHint);
 
         // ---------------- 调试 ----------------
         root.addView(button("抓取控件树（调试）", v -> {
@@ -232,31 +237,6 @@ public class MainActivity extends Activity implements Logs.Sink {
             render();
         }, Prefs.hour(this), Prefs.minute(this), true);
         d.show();
-    }
-
-    /** 在桌面固定一个「免锁屏」开关快捷方式。 */
-    private void pinShortcut() {
-        try {
-            android.content.pm.ShortcutManager sm =
-                    (android.content.pm.ShortcutManager) getSystemService(SHORTCUT_SERVICE);
-            if (sm == null || !sm.isRequestPinShortcutSupported()) {
-                Logs.i("当前桌面不支持固定快捷方式，请直接用上面的切换按钮");
-                return;
-            }
-            android.content.pm.ShortcutInfo si = new android.content.pm.ShortcutInfo.Builder(
-                    this, "toggle_keepawake")
-                    .setShortLabel("免锁屏")
-                    .setLongLabel("免锁屏 开/关")
-                    .setIcon(android.graphics.drawable.Icon.createWithResource(
-                            this, android.R.drawable.ic_lock_idle_lock))
-                    .setIntent(new Intent(this, LockToggleActivity.class)
-                            .setAction(Intent.ACTION_VIEW))
-                    .build();
-            boolean ok = sm.requestPinShortcut(si, null);
-            Logs.i("请求在桌面创建「免锁屏」开关：" + (ok ? "已发起，请在弹窗里确认" : "被拒绝"));
-        } catch (Throwable t) {
-            Logs.i("创建快捷方式失败: " + t);
-        }
     }
 
     private int parseInt(String s, int def) {

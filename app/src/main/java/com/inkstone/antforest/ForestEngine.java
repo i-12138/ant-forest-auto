@@ -60,6 +60,7 @@ public class ForestEngine implements Runnable {
     private final float scaleY;
     private final List<Rect> blockedAreas = new ArrayList<>();
     private int ballTaps;
+    private android.os.PowerManager.WakeLock screenLock;
 
     private ForestEngine(Context ctx) {
         this.ctx = ctx;
@@ -83,6 +84,7 @@ public class ForestEngine implements Runnable {
         long t0 = System.currentTimeMillis();
         try {
             Logs.i("=== 任务开始 ===");
+            acquireScreen();
             if (!openForest()) {
                 Logs.i("无法打开蚂蚁森林，任务终止");
                 return;
@@ -105,6 +107,46 @@ public class ForestEngine implements Runnable {
             Logs.i("任务异常: " + t);
         } finally {
             running = false;
+            releaseScreen();
+        }
+    }
+
+    // ------------------------------------------------------------ 屏幕
+
+    /**
+     * 收取期间点亮并保持屏幕：屏幕熄灭时 MediaProjection 取不到画面。
+     * 用带超时的唤醒锁，任务结束（或超时）自动松开，平时不耗电。
+     */
+    private void acquireScreen() {
+        try {
+            if (screenLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager)
+                        ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm == null) {
+                    return;
+                }
+                screenLock = pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                | android.os.PowerManager.ON_AFTER_RELEASE,
+                        "antforest:run");
+            }
+            if (!screenLock.isHeld()) {
+                screenLock.acquire(Config.screenOnMinutes * 60_000L);
+                Logs.i("已点亮屏幕并保持 " + Config.screenOnMinutes + " 分钟");
+            }
+        } catch (Throwable t) {
+            Logs.i("点亮屏幕失败: " + t);
+        }
+    }
+
+    private void releaseScreen() {
+        try {
+            if (screenLock != null && screenLock.isHeld()) {
+                screenLock.release();
+                Logs.i("已松开屏幕唤醒锁，屏幕可正常熄灭");
+            }
+        } catch (Throwable ignored) {
         }
     }
 
