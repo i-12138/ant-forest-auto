@@ -229,6 +229,39 @@ public class MainActivity extends Activity implements Logs.Sink {
         }));
         root.addView(button("保存一帧调试截图（调试）", v -> saveDebugShot()));
 
+        // ---------------- 假常亮实验 ----------------
+        TextView secFake = new TextView(this);
+        secFake.setText("假常亮实验");
+        secFake.setTypeface(Typeface.DEFAULT_BOLD);
+        secFake.setPadding(0, dp(14), 0, dp(2));
+        root.addView(secFake);
+
+        root.addView(button("实验A：假熄屏 15 秒（面板能否真关）", v -> {
+            String r = FakeScreen.experimentProximity(this, 15000);
+            Logs.i("[实验A] " + r);
+            toast(r + "\n看 dumpsys power 里 mWakefulness 与 Display Power state");
+        }));
+        root.addView(button("实验B：压暗 15 秒（亮度 → 0）", v -> {
+            boolean ok = FakeScreen.dim(this);
+            toast(ok ? "已压暗 15 秒（看屏幕是否几乎全黑）"
+                     : "压暗失败：需要 WRITE_SETTINGS（adb: appops set "
+                       + getPackageName() + " WRITE_SETTINGS allow）");
+            new android.os.Handler(getMainLooper()).postDelayed(() -> {
+                FakeScreen.restore(this);
+                toast("亮度已恢复");
+            }, 15000);
+        }));
+
+        TextView fakeHint = new TextView(this);
+        fakeHint.setTextSize(11);
+        fakeHint.setTextColor(Color.GRAY);
+        fakeHint.setText("说明：真正的「面板断电但系统认为亮着」只有 PROXIMITY_SCREEN_OFF 唤醒锁这一条路"
+                + "（实验A 验证 ROM 是否放行）；不依赖系统私有行为的是实验B：常亮锁 + 亮度压到最低，"
+                + "距离传感器检测到有人靠近就恢复亮度。"
+                + "\n压暗需要一次 adb 授权：adb shell appops set " + getPackageName() + " WRITE_SETTINGS allow");
+        fakeHint.setPadding(0, dp(4), 0, dp(8));
+        root.addView(fakeHint);
+
         TextView hint = new TextView(this);
         hint.setTextSize(11);
         hint.setTextColor(Color.GRAY);

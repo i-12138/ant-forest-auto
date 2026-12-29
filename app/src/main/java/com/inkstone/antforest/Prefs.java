@@ -115,4 +115,22 @@ public final class Prefs {
     public static void setNoLock(Context c, boolean v) {
         sp(c).edit().putBoolean("nolock_on", v).apply();
     }
+
+    // ---------------- 假常亮：压暗前的亮度 ----------------
+
+    public static boolean hasDimBackup(Context c) {
+        return sp(c).contains("dim_brightness");
+    }
+
+    public static int dimBackup(Context c) {
+        return sp(c).getInt("dim_brightness", -1);
+    }
+
+    public static void setDimBackup(Context c, int v) {
+        sp(c).edit().putInt("dim_brightness", v).apply();
+    }
+
+    public static void clearDimBackup(Context c) {
+        sp(c).edit().remove("dim_brightness").apply();
+    }
 }

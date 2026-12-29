@@ -123,6 +123,17 @@ public class ForestEngine implements Runnable {
             if (Config.captureOnDemand) {
                 ScreenCaptureService.stopCapture(ctx);
             }
+            // 任务结束回到「假常亮」：免锁屏还开着就重新压暗，别让屏幕整夜满亮度
+            if (KeepAwakeService.isRunning()) {
+                FakeScreen.dim(ctx);
+            }
+        }
+    }
+
+    /** 任务开始前把亮度恢复正常：读屏/手势不受影响，也方便人看一眼。 */
+    private void undimForTask() {
+        if (KeepAwakeService.isRunning()) {
+            FakeScreen.restore(ctx);
         }
     }
 
@@ -150,6 +161,7 @@ public class ForestEngine implements Runnable {
                 screenLock.acquire(Config.screenOnMinutes * 60_000L);
                 Logs.i("已点亮屏幕并保持 " + Config.screenOnMinutes + " 分钟");
             }
+            undimForTask();
         } catch (Throwable t) {
             Logs.i("点亮屏幕失败: " + t);
         }

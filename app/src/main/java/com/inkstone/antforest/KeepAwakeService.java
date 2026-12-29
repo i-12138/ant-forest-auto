@@ -69,6 +69,13 @@ public class KeepAwakeService extends Service {
                     wakeLock.acquire();
                     running = true;
                     Logs.i("免锁屏已开启（常亮锁）：屏幕保持常亮，不会自动进入锁屏");
+                    // 「假常亮」B 路：系统仍认为屏幕亮着（不上锁），但把亮度压到最低省电；
+                    // 手靠近再离开（有人要用了）就恢复亮度。
+                    FakeScreen.dim(this);
+                    FakeScreen.startProximityWatch(this, () -> {
+                        Logs.i("[假常亮] 检测到有人靠近，恢复屏幕亮度");
+                        FakeScreen.restore(this);
+                    });
                 } catch (Throwable t) {
                     running = false;
                     Logs.i("获取常亮锁失败: " + t);
@@ -97,6 +104,8 @@ public class KeepAwakeService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        FakeScreen.stopProximityWatch();
+        FakeScreen.restore(this);   // 压暗过就恢复原亮度，别把用户屏幕留在最暗
         if (wakeLock != null) {
             try {
                 if (wakeLock.isHeld()) {
