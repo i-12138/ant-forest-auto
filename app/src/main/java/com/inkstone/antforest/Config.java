@@ -41,6 +41,13 @@ public final class Config {
     /** 最多处理几个皮肤，防止来回抖动。 */
     public static int drawMaxSkins = 3;
 
+    /** 每天第一次进森林时的宣传页/弹窗，最多尝试关闭几轮。 */
+    public static int popupRounds = 8;
+
+    /** 宣传页右上角"跳过/×"的兜底坐标（基准 1080x2340）。 */
+    public static int popupSkipX = 1000;
+    public static int popupSkipY = 140;
+
     /** 「一键收」按钮中心（仅好友森林有）。 */
     public static int oneKeyX = 539;
     public static int oneKeyY = 1392;

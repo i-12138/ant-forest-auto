@@ -101,6 +101,8 @@ public class ForestEngine implements Runnable {
             }
             sleep(9000);
             ensureForest();
+            // 每天第一次进森林经常先弹宣传页/活动页：确认真的站在森林首页，否则逐个关掉
+            ensureForestHome("打开森林后");
             saveFrame("01_forest");
 
             collectOwnForest();
@@ -218,6 +220,70 @@ public class ForestEngine implements Runnable {
         openForest();
         sleep(8000);
         return s.isForestPage();
+    }
+
+    /**
+     * 森林首页是否真的可操作（没被宣传页/活动页盖住）。
+     *
+     * 判据：标题含 "Ant Forest"，并且能识别到首页的两个画布元素之一
+     * （右下「找能量」药丸 或 底部「领奖励」圆钮）。全屏宣传页把整页盖住时这两个都找不到。
+     */
+    private boolean isForestHome() {
+        ForestAccessibilityService s = svc();
+        if (s == null || !s.isForestPage()) {
+            return false;
+        }
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return true;   // 没帧就先当作在首页，避免死循环
+        }
+        Point pill = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
+        Point reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
+        bmp.recycle();
+        boolean ok = (pill != null || reward != null);
+        Logs.i("[首页检查] 找能量=" + (pill != null) + " 领奖励=" + (reward != null)
+                + " → " + (ok ? "在首页" : "被挡住了"));
+        return ok;
+    }
+
+    /**
+     * 确保停在可操作的森林首页：每轮先看是否被挡住，被挡住就依次尝试
+     * 「文案白名单按钮（关闭/跳过/我知道了…）」→「系统返回」→「右上角跳过兜底坐标」。
+     *
+     * 每天第一次跑最容易碰上这类宣传页，而且样式不固定，所以只用白名单 + 兜底，
+     * 绝不点「立即体验 / 去逛逛 / 查看详情」这类会把人带走的按钮。
+     */
+    private boolean ensureForestHome(String where) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        for (int round = 1; round <= Config.popupRounds && running; round++) {
+            if (isForestHome()) {
+                if (round > 1) {
+                    Logs.i("[" + where + "] 第 " + (round - 1) + " 轮后回到森林首页");
+                }
+                return true;
+            }
+            if (s.closePopups()) {
+                sleep(1200);
+                continue;
+            }
+            if (round % 2 == 1) {
+                Logs.i("[" + where + "] 没找到关闭按钮，按返回");
+                s.back();
+                sleep(1500);
+            } else {
+                int x = Math.round(Config.popupSkipX * scaleX);
+                int y = Math.round(Config.popupSkipY * scaleY);
+                Logs.i("[" + where + "] 试点右上角跳过兜底坐标 @" + x + "," + y);
+                s.tap(x, y);
+                sleep(1500);
+            }
+        }
+        boolean ok = isForestHome();
+        Logs.i("[" + where + "] 弹窗处理结束：" + (ok ? "已回到森林首页" : "仍在宣传页，后续步骤可能受影响"));
+        return ok;
     }
 
     /** 回到「自己的」森林（好友页标题形如 "xxx's Ant Forest"）。 */
@@ -644,6 +710,7 @@ public class ForestEngine implements Runnable {
             openForest();
             sleep(10000);
         }
+        ensureForestHome("领奖励前");
         boolean opened = openRewardPanel(s);
         saveFrame("10_reward_panel");
         if (!opened) {
@@ -809,6 +876,7 @@ public class ForestEngine implements Runnable {
             Logs.i("[抽奖] 回不到自己的森林，跳过");
             return;
         }
+        ensureForestHome("去抽奖前");
         saveFrame("20_forest_before_draw");
         int entryX = Math.round(Config.drawEntryX * scaleX);
         int entryY = Math.round(Config.drawEntryY * scaleY);

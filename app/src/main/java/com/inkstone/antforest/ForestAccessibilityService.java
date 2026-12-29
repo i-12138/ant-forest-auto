@@ -267,7 +267,65 @@ public class ForestAccessibilityService extends AccessibilityService {
 
     /** 关掉挡路的安全提示/活动弹窗（只点安全的确认类按钮）。 */
     public boolean dismissPopups() {
-        return clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不", "关闭奖励弹窗");
+        // 先走严格白名单（关闭/跳过/我知道了…），没有再退回原来的宽松匹配
+        return closePopups()
+                || clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不", "关闭奖励弹窗");
+    }
+
+    /**
+     * 宣传页 / 活动弹窗的「关闭、跳过」按钮白名单。
+     * 只认这些"点了就消失"的文案；「立即体验」「去逛逛」「查看详情」这类会跳走的词一律不碰。
+     */
+    private static final String[] DISMISS_TEXTS = {
+            "关闭", "关闭广告", "关闭弹窗", "跳过", "跳过广告", "跳过该广告", "跳过 >",
+            "我知道了", "知道了", "稍后再说", "以后再说", "下次再说", "暂不", "暂不开启",
+            "残忍拒绝", "不了谢谢", "不了，谢谢"
+    };
+
+    /**
+     * 关闭当前的宣传页/弹窗。返回 true 表示点到了某个「关闭/跳过」类控件。
+     *
+     * 顺序：文案白名单 → content-desc 是关闭/close 的图标按钮。
+     * 两者都没有时返回 false，由上层的"按返回 / 点右上角"兜底。
+     */
+    public boolean closePopups() {
+        // 1) 文案白名单（短文案，避免把长句里的"关闭"当按钮）
+        for (AccessibilityNodeInfo n : textNodes()) {
+            String t = label(n).trim();
+            if (t.isEmpty() || t.length() > 10) {
+                continue;
+            }
+            for (String w : DISMISS_TEXTS) {
+                if (!t.equals(w)) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && tap(r.centerX(), r.centerY())) {
+                    Logs.i("[弹窗] 点「" + t + "」@" + r.centerX() + "," + r.centerY());
+                    return true;
+                }
+            }
+        }
+        // 2) 关闭图标（content-desc）
+        for (AccessibilityNodeInfo n : textNodes()) {
+            CharSequence d = n.getContentDescription();
+            if (d == null) {
+                continue;
+            }
+            String desc = d.toString().trim().toLowerCase();
+            if (!desc.equals("关闭") && !desc.equals("close") && !desc.equals("dismiss")
+                    && !desc.equals("skip") && !desc.equals("×") && !desc.equals("x")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0 && tap(r.centerX(), r.centerY())) {
+                Logs.i("[弹窗] 点关闭图标（desc=" + d + "）@" + r.centerX() + "," + r.centerY());
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 读取某个标签下方最近的纯数字（例如「我的活力值」下面的数值）。找不到返回 -1。 */
