@@ -95,6 +95,11 @@ public class ForestEngine implements Runnable {
         try {
             Logs.i("=== 任务开始 ===");
             acquireScreen();
+            // 上一轮结束时只是"暂停"了取帧，这里复用原录屏会话直接恢复，无需任何界面
+            if (!ScreenCaptureService.isReady() && ScreenCaptureService.hasSession()) {
+                ScreenCaptureService.resumeCapture(ctx);
+                sleep(1200);
+            }
             if (!openForest()) {
                 Logs.i("无法打开蚂蚁森林，任务终止");
                 return;
@@ -126,9 +131,9 @@ public class ForestEngine implements Runnable {
         } finally {
             running = false;
             releaseScreen();
-            // 省电：任务结束后放掉屏幕镜像，平时不再持续取帧
+            // 省电：暂停取帧（保留录屏会话，下次到点不用再弹授权界面）
             if (Config.captureOnDemand) {
-                ScreenCaptureService.stopCapture(ctx);
+                ScreenCaptureService.pauseCapture(ctx);
             }
             // 跑完把屏幕锁回去：平时就是普通待机（省电），下次到点再自动解锁
             if (Prefs.hasPin(ctx)) {

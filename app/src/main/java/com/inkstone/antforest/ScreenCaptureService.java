@@ -45,17 +45,65 @@ public class ScreenCaptureService extends Service {
         return instance != null;
     }
 
+    /** 是否还持有 MediaProjection 会话（暂停取帧时依然保留，重新取帧不需要再授权）。 */
+    public static boolean hasSession() {
+        return instance != null && instance.projection != null;
+    }
+
     /**
-     * 省电：任务结束后释放 MediaProjection + VirtualDisplay。
-     * 屏幕镜像本身是要持续耗电的（每秒合成一帧），不用时就应该停掉；
-     * 下次定时到点由 {@link AutoPrep} 重新自动申请授权。
+     * 省电：**暂停**取帧，但保留 MediaProjection 会话（只释放 VirtualDisplay + ImageReader）。
+     *
+     * 为什么不像以前那样直接 stopService：销毁服务会把录屏会话一起放掉，
+     * 下次定时到点就必须弹出系统授权界面才能重新取帧，而后台又拉不起界面
+     * （真机 00:13 就是这么失败的）。保留会话后到点只需 resume，全程不需要任何界面。
+     */
+    public static void pauseCapture(Context c) {
+        ScreenCaptureService s = instance;
+        if (s == null) {
+            return;
+        }
+        try {
+            s.releaseDisplay();
+            s.refreshNotification();
+            Logs.i("省电：已暂停取帧（录屏会话保留，下次到点免授权）");
+        } catch (Throwable t) {
+            Logs.i("暂停取帧失败: " + t);
+        }
+    }
+
+    /** 恢复取帧：复用已有会话重建 VirtualDisplay，不弹授权界面。 */
+    public static boolean resumeCapture(Context c) {
+        ScreenCaptureService s = instance;
+        if (s == null) {
+            Logs.i("采集服务已退出，无法复用会话（需要重新授权）");
+            return false;
+        }
+        if (s.projection == null) {
+            return false;
+        }
+        try {
+            if (s.virtualDisplay == null) {
+                s.startCapture();
+                s.refreshNotification();
+                Logs.i("已恢复取帧（复用原录屏会话）");
+            }
+            return true;
+        } catch (Throwable t) {
+            Logs.i("恢复取帧失败: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 彻底释放 MediaProjection + 服务（「退出程序」用）。
+     * 日常省电请用 {@link #pauseCapture(Context)}，不要用这个。
      */
     public static void stopCapture(Context c) {
         if (c == null) {
             return;
         }
         try {
-            Logs.i("省电：释放屏幕采集，任务外不再取帧");
+            Logs.i("释放屏幕采集（会话一并结束）");
             c.stopService(new Intent(c, ScreenCaptureService.class));
         } catch (Throwable t) {
             Logs.i("释放屏幕采集失败: " + t);
@@ -127,13 +175,40 @@ public class ScreenCaptureService extends Service {
     }
 
     private Notification buildNotification() {
-        return new Notification.Builder(this)
+        // 通知栏直接给出「停止任务 / 退出程序」两个入口，应用在后台时也能停
+        android.app.PendingIntent stop = android.app.PendingIntent.getBroadcast(this, 11,
+                new Intent(this, ExitReceiver.class).setAction(ExitReceiver.ACTION_STOP),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.app.PendingIntent exit = android.app.PendingIntent.getBroadcast(this, 12,
+                new Intent(this, ExitReceiver.class).setAction(ExitReceiver.ACTION_EXIT),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b = new Notification.Builder(this)
                 .setContentTitle("森林收割机运行中")
-                .setContentText("正在采集屏幕以识别能量球（任务结束会自动释放）")
+                .setContentText(hasSession() && virtualDisplay == null
+                        ? "取帧已暂停（会话保留），到点自动恢复"
+                        : "正在采集屏幕以识别能量球")
                 .setSmallIcon(R.drawable.ic_stat_off)
                 .setOngoing(true)
-                .setChannelId(CHANNEL_ID)
-                .build();
+                .setChannelId(CHANNEL_ID);
+        b.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                "停止任务", stop).build());
+        b.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_delete),
+                "退出程序", exit).build());
+        return b.build();
+    }
+
+    /** 刷新通知文案（暂停/恢复取帧后调用）。 */
+    private void refreshNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_ID, buildNotification());
+            }
+        } catch (Throwable t) {
+            Logs.i("刷新通知失败: " + t);
+        }
     }
 
     private void startCapture() {
@@ -228,27 +303,20 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    @Override
-    public void onDestroy() {
-        instance = null;
+    /** 只释放 VirtualDisplay + ImageReader，保留 MediaProjection 会话（供 pause/resume 用）。 */
+    private void releaseDisplay() {
         try {
             if (virtualDisplay != null) {
                 virtualDisplay.release();
                 virtualDisplay = null;
             }
             if (reader != null) {
+                reader.setSurface(null);
                 reader.close();
                 reader = null;
             }
-            if (projection != null) {
-                projection.stop();
-                projection = null;
-            }
-            if (thread != null) {
-                thread.quitSafely();
-                thread = null;
-            }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Logs.i("释放虚拟屏幕失败: " + t);
         }
         Bitmap c;
         synchronized (lock) {
@@ -260,6 +328,23 @@ public class ScreenCaptureService extends Service {
                 c.recycle();
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        releaseDisplay();
+        try {
+            if (projection != null) {
+                projection.stop();
+                projection = null;
+            }
+            if (thread != null) {
+                thread.quitSafely();
+                thread = null;
+            }
+        } catch (Throwable ignored) {
         }
         Logs.i("屏幕采集已停止");
         super.onDestroy();

@@ -333,6 +333,11 @@ public final class AutoPrep {
                         "无障碍服务没连上：请执行一次 adb 授权，或在系统设置里开启「森林收割机」");
                 return;
             }
+            // 上一轮只是暂停了取帧：复用原录屏会话，不需要任何界面
+            if (!ScreenCaptureService.isReady() && ScreenCaptureService.hasSession()) {
+                ScreenCaptureService.resumeCapture(c);
+                sleep(1200);
+            }
             if (ScreenCaptureService.isReady()) {
                 ForestEngine.start(c);
                 Logs.i("[自动准备] 两步都就绪，已在后台启动收取");
@@ -342,6 +347,50 @@ public final class AutoPrep {
             notifyUser(c, "截图授权已失效",
                     "下次定时任务会自动重新申请；也可以点开 App 点「一键自动准备」");
         }, "autoprep-bg").start();
+    }
+
+    /**
+     * 退出程序：停任务 → 停采集 → 关闭自己的无障碍服务，让进程能被系统回收。
+     *
+     * 之前只有「打开 App 才能停」，应用常驻后台时没有办法真正退出，这里补上；
+     * 通知栏也挂了同样的入口（{@link ExitReceiver}）。
+     */
+    public static void exitProgram(Context c) {
+        Logs.i("=== 退出程序：停任务 + 停采集 + 关闭无障碍 ===");
+        notifyUser(c, "已退出森林收割机",
+                "任务与采集已停止、无障碍已关闭。下次要用时打开 App 点「一键自动准备」即可");
+        ForestEngine.stop();
+        try {
+            ScreenCaptureService.stopCapture(c);
+        } catch (Throwable ignored) {
+        }
+        try {
+            String cur = Settings.Secure.getString(c.getContentResolver(),
+                    "enabled_accessibility_services");
+            String comp = accComponent(c);
+            StringBuilder sb = new StringBuilder();
+            boolean others = false;
+            if (cur != null) {
+                for (String s : cur.split(":")) {
+                    if (s == null || s.trim().isEmpty()) {
+                        continue;
+                    }
+                    if (s.equalsIgnoreCase(comp)) {
+                        continue;
+                    }
+                    sb.append(s).append(':');
+                    others = true;
+                }
+            }
+            Settings.Secure.putString(c.getContentResolver(),
+                    "enabled_accessibility_services", others ? sb.toString() : "");
+            if (!others) {
+                Settings.Secure.putInt(c.getContentResolver(), "accessibility_enabled", 0);
+            }
+            Logs.i("已从无障碍列表移除本服务（其它无障碍服务保持不动）");
+        } catch (Throwable t) {
+            Logs.i("关闭无障碍失败: " + t);
+        }
     }
 
     /** 轮询等待采集就绪后启动引擎（定时唤醒界面用）。 */

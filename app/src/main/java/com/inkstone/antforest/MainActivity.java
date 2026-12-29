@@ -79,6 +79,12 @@ public class MainActivity extends Activity implements Logs.Sink {
         root.addView(button("② 手动：申请截图授权（备用）", v -> AutoPrep.requestCaptureAuto(this)));
         root.addView(button("悬浮窗权限（后台自动执行需要）", v -> AutoPrep.openOverlaySettings(this)));
         root.addView(button("停止任务", v -> ForestEngine.stop()));
+        // 应用常驻后台时的退出入口（通知栏里也有同样两个动作）
+        root.addView(button("退出程序（停任务 + 停采集 + 关无障碍）", v -> {
+            AutoPrep.exitProgram(this);
+            toast("已退出：任务与采集已停止，无障碍已关闭");
+            finishAffinity();
+        }));
 
         // ---------------- 三个功能开关 ----------------
         TextView secFn = new TextView(this);
@@ -295,9 +301,12 @@ public class MainActivity extends Activity implements Logs.Sink {
         render();
         Logs.addSink(this);
 
-        // 若已启用定时但没有登记下一次时间，补登记（只是排闹钟，不做 ①②，不耗电）
-        if (Prefs.schedEnabled(this) && Prefs.nextTrigger(this) <= 0) {
+        // 已启用定时就重新排一次闹钟：升级安装（ACTION_PACKAGE_REPLACED）后系统会丢掉原闹钟，
+        // 打开一次 App 即可保证"下次定时"仍然有效
+        if (Prefs.schedEnabled(this)) {
             Scheduler.schedule(this);
+        } else if (Prefs.nextTrigger(this) > 0) {
+            Prefs.setNextTrigger(this, 0L);
         }
     }
 

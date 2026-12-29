@@ -75,6 +75,16 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- 通知栏「停止任务 / 退出程序」入口：应用在后台时也能停 -->
+        <receiver
+            android:name=".ExitReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.inkstone.antforest.EXIT" />
+                <action android:name="com.inkstone.antforest.STOP_TASK" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

@@ -67,7 +67,6 @@ public class ScheduleReceiver extends BroadcastReceiver {
             try {
                 Prefs.loadIntoConfig(app);
                 boolean acc = AutoPrep.ensureAccessibility(app);
-                boolean cap = ScreenCaptureService.isReady();
                 boolean locked = true;
                 try {
                     android.app.KeyguardManager km = (android.app.KeyguardManager)
@@ -75,23 +74,40 @@ public class ScheduleReceiver extends BroadcastReceiver {
                     locked = km != null && km.isKeyguardLocked();
                 } catch (Throwable ignored) {
                 }
-                Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap);
+                Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + acc
+                        + " 采集=" + ScreenCaptureService.isReady()
+                        + " 会话=" + ScreenCaptureService.hasSession());
 
-                // 到点自动解锁：平时保持真锁屏（省电），此刻用保存的 PIN 自己解开
+                // ① 先解锁：**必须在尝试拉起任何界面之前**完成。
+                //    真机 00:13 的失败就是顺序反了：设备仍处于 LOCKSCREEN 时 startActivity 被
+                //    EMUI 直接拦截（isNeedInterceptStart=true, interceptionState:LOCKSCREEN），
+                //    解锁成功后也没有重试，于是整轮什么都没发生。
                 if (locked && acc && Prefs.hasPin(app)) {
                     boolean unlocked = KeyguardUnlock.unlockWithPin(app, 25_000L);
                     Logs.i("到点自动解锁：" + (unlocked ? "成功" : "失败（将退回唤醒界面）"));
                     locked = KeyguardUnlock.isLocked(app);
                 }
 
+                // ② 再恢复取帧：上一轮只是暂停，复用原录屏会话，不需要任何界面
+                boolean cap = ScreenCaptureService.isReady();
+                if (!cap && ScreenCaptureService.hasSession()) {
+                    ScreenCaptureService.resumeCapture(app);
+                    try {
+                        Thread.sleep(1200);
+                    } catch (InterruptedException ignored) {
+                    }
+                    cap = ScreenCaptureService.isReady();
+                    Logs.i("到点恢复取帧：" + (cap ? "成功（复用会话）" : "失败"));
+                }
+
+                // ③ 条件齐了就直接在广播里跑，完全不碰界面
                 needUi = locked || !acc || !cap;
                 if (!needUi) {
                     ForestEngine.start(app);
                     Logs.i("已在广播内直接启动引擎（无需界面）");
                 } else {
-                    Logs.i(acc
-                            ? "无障碍已就绪；截图授权需要界面配合 → 拉起定时唤醒界面"
-                            : "无障碍没连上（缺 WRITE_SECURE_SETTINGS 时无法后台开启）→ 拉起定时唤醒界面");
+                    Logs.i("仍缺条件（锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap
+                            + "）→ 解锁后再拉起定时唤醒界面");
                 }
             } catch (Throwable t) {
                 Logs.i("到点准备异常: " + t);
