@@ -50,6 +50,7 @@ public class ForestEngine implements Runnable {
         Logs.i("本轮开关：收好友=" + Config.collectFriends
                 + " 每日奖励=" + Config.collectRewards
                 + " 站内活动=" + Config.browseTasks
+                + " 去抽奖=" + Config.drawTasks
                 + " 省电取帧=" + Config.captureOnDemand);
         running = true;
         Thread t = new Thread(new ForestEngine(ctx.getApplicationContext()), "forest-engine");
@@ -107,9 +108,9 @@ public class ForestEngine implements Runnable {
             if (Config.collectFriends && running) {
                 collectFriends();
             }
-            // 奖励面板：只要「每日奖励」或「站内活动」任一项要处理就打开，
-            // 两项都关时完全不打开面板（这也是"勾选起作用"的关键）
-            if ((Config.collectRewards || Config.browseTasks) && running) {
+            // 奖励面板：三个开关（每日奖励 / 站内活动 / 去抽奖）任意一个要处理就打开，
+            // 全关时完全不打开面板（这也是"勾选起作用"的关键）
+            if ((Config.collectRewards || Config.browseTasks || Config.drawTasks) && running) {
                 collectRewards();
             }
             Logs.i("=== 任务结束：共点能量球 " + ballTaps + " 个，用时 "
@@ -615,10 +616,11 @@ public class ForestEngine implements Runnable {
     // ------------------------------------------------------------ 领奖励
 
     /**
-     * 奖励面板：两个开关互不影响。
-     *   每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
-     *   站内活动 = 「去看看 / 逛一逛 / 去参与 / 去抽奖」，点进去必须仍在支付宝内
-     * 两个都关时本方法不会被调用（见 run()）。
+     * 奖励面板：三个开关互不影响，逐条分类处理。
+     *   ② 每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
+     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内（**不含抽奖**）
+     *   ④ 去抽奖   = 「去抽奖」这类抽奖入口，进去后连点「立即抽奖 / 收下奖励」
+     * 三个都关时本方法不会被调用（见 run()）。
      */
     private void collectRewards() {
         ForestAccessibilityService s = svc();
@@ -627,8 +629,10 @@ public class ForestEngine implements Runnable {
         }
         final boolean daily = Config.collectRewards;
         final boolean activity = Config.browseTasks;
+        final boolean draw = Config.drawTasks;
         Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
-                + "，支付宝内活动=" + (activity ? "做" : "不做"));
+                + "，支付宝内活动=" + (activity ? "做" : "不做")
+                + "，去抽奖=" + (draw ? "做" : "不做"));
 
         // 「领奖励」只在"自己的"森林里有，先回到自己的森林
         if (!ensureOwnForest()) {
@@ -649,6 +653,7 @@ public class ForestEngine implements Runnable {
         java.util.Set<String> handled = new java.util.HashSet<>();
         int claimed = 0;
         int browsed = 0;
+        int drew = 0;
         int skippedOutside = 0;
         int scrolls = 0;
         int vitalityBefore = s.readNumberBelow("活力值");
@@ -656,19 +661,22 @@ public class ForestEngine implements Runnable {
             AccessibilityNodeInfo picked = null;
             String label = null;
             String key = null;
-            boolean isClaim = false;
-            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "去抽奖")) {
+            int kind = KIND_NONE;
+            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "抽奖")) {
                 String l = ForestAccessibilityService.label(n);
                 if (l.contains("已领取") || l.contains("已参与") || l.contains("淘宝")
                         || skipped.contains(l)) {
                     continue;
                 }
-                boolean claim = isDirectClaim(l);
-                if (claim && !daily) {
+                int k2 = classify(l);
+                if (k2 == KIND_CLAIM && !daily) {
                     continue;   // 关掉「每日奖励」：领取类一律不动
                 }
-                if (!claim && !activity) {
-                    continue;   // 关掉「站内活动」：任何跳转类一律不动
+                if (k2 == KIND_BROWSE && !activity) {
+                    continue;   // 关掉「站内活动」：浏览类一律不动
+                }
+                if (k2 == KIND_DRAW && !draw) {
+                    continue;   // 关掉「去抽奖」：抽奖类一律不动
                 }
                 Rect rr = new Rect();
                 n.getBoundsInScreen(rr);
@@ -680,7 +688,7 @@ public class ForestEngine implements Runnable {
                 picked = n;
                 label = l;
                 key = k;
-                isClaim = claim;
+                kind = k2;
                 break;
             }
             if (picked == null) {
@@ -698,7 +706,7 @@ public class ForestEngine implements Runnable {
             handled.add(key);
             Rect r = new Rect();
             picked.getBoundsInScreen(r);
-            Logs.i("点奖励项（" + (isClaim ? "每日奖励" : "站内活动") + "）："
+            Logs.i("点奖励项（" + kindName(kind) + "）："
                     + label + " @" + r.centerX() + "," + r.centerY());
             s.click(picked);
             sleep(1600);
@@ -720,7 +728,7 @@ public class ForestEngine implements Runnable {
                 continue;
             }
 
-            if (isClaim) {
+            if (kind == KIND_CLAIM) {
                 claimed++;
                 // 领取类按钮理论上就地到账、不跳转；万一被带进活动页（森林寻宝等），退回并拉黑
                 if (!s.isForestPage() && s.activePackage().contains("Alipay")) {
@@ -732,10 +740,24 @@ public class ForestEngine implements Runnable {
                         return;
                     }
                 }
+            } else if (kind == KIND_DRAW) {
+                // ④ 去抽奖：只处理抽奖入口，进去后连点「立即抽奖 / 收下奖励」
+                drew++;
+                int taps = drawIfPossible(label);
+                Logs.i("[抽奖] " + label + " 抽奖点击 " + taps + " 次");
+                sleep(1500);
+                s.back();
+                sleep(1500);
+                if (!s.isForestPage()) {
+                    s.back();
+                    sleep(1200);
+                }
+                if (!ensureOwnForest() || !openRewardPanel(s)) {
+                    return;
+                }
             } else {
+                // ③ 站内活动：只浏览，不再掺抽奖（抽奖已由 ④ 独立负责）
                 browsed++;
-                // 活动页里可能有「抽奖」大按钮（森林寻宝：立即抽奖 / 收下奖励），先帮它点掉
-                drawIfPossible(label);
                 sleep(4000);
                 s.back();
                 sleep(1500);
@@ -753,11 +775,45 @@ public class ForestEngine implements Runnable {
                 ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
                     + "（+" + (vitalityAfter - vitalityBefore) + "）")
                 : "";
-        Logs.i("[奖励] 每日奖励 " + claimed + " 次，站内活动 " + browsed + " 条，站外跳过 "
+        Logs.i("[奖励] 每日奖励 " + claimed + " 次，站内活动 " + browsed
+                + " 条，去抽奖 " + drew + " 个，站外跳过 "
                 + skippedOutside + " 条" + delta);
 
         s.clickFirst("关闭奖励弹窗");
         sleep(1200);
+    }
+
+    /** 奖励面板条目的三类：领取(②) / 浏览(③) / 抽奖(④)。 */
+    private static final int KIND_NONE = -1;
+    private static final int KIND_CLAIM = 0;
+    private static final int KIND_BROWSE = 1;
+    private static final int KIND_DRAW = 2;
+
+    /**
+     * 分类规则（顺序很重要）：
+     *  1) 含「抽奖」→ ④ 去抽奖（去抽奖 / 立即抽奖 / 收下奖励）
+     *  2) 「领取」且不带跳转词 → ② 每日奖励
+     *  3) 其余（去看看 / 逛一逛 / 去参与）→ ③ 站内活动
+     */
+    private static int classify(String label) {
+        if (label.contains("抽奖")) {
+            return KIND_DRAW;
+        }
+        if (isDirectClaim(label)) {
+            return KIND_CLAIM;
+        }
+        return KIND_BROWSE;
+    }
+
+    private static String kindName(int kind) {
+        switch (kind) {
+            case KIND_CLAIM:
+                return "每日奖励";
+            case KIND_DRAW:
+                return "去抽奖";
+            default:
+                return "站内活动";
+        }
     }
 
     /** 面板里"点了就直接到账"的按钮（不会离开面板）。 */

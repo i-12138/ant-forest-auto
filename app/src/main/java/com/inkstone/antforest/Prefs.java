@@ -26,6 +26,7 @@ public final class Prefs {
         Config.collectFriends = collectFriends(c);
         Config.collectRewards = collectRewards(c);
         Config.browseTasks = browseTasks(c);
+        Config.drawTasks = drawTasks(c);
         Config.captureOnDemand = captureOnDemand(c);
     }
 
@@ -92,6 +93,15 @@ public final class Prefs {
 
     public static void setBrowseTasks(Context c, boolean v) {
         sp(c).edit().putBoolean("browse_tasks", v).apply();
+    }
+
+    /** ④ 去抽奖（从原来的「站内活动」里拆出来的独立开关）。 */
+    public static boolean drawTasks(Context c) {
+        return sp(c).getBoolean("draw_tasks", true);
+    }
+
+    public static void setDrawTasks(Context c, boolean v) {
+        sp(c).edit().putBoolean("draw_tasks", v).apply();
     }
 
     // ---------------- 省电 ----------------

@@ -37,8 +37,11 @@ public final class Config {
     /** ② 领每日奖励：奖励面板里直接「领取」的到账奖励（不跳转）。 */
     public static boolean collectRewards = true;
 
-    /** ③ 做支付宝内活动：去看看/逛一逛/去参与/去抽奖（站外自动跳过）。 */
+    /** ③ 做支付宝内活动：去看看/逛一逛/去参与（站外自动跳过；不含抽奖）。 */
     public static boolean browseTasks = true;
+
+    /** ④ 去抽奖：专门进「去抽奖」活动页，反复点「立即抽奖 / 收下奖励」。 */
+    public static boolean drawTasks = true;
 
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
     public static boolean captureOnDemand = true;
