@@ -220,21 +220,40 @@ public final class AutoPrep {
         }
     }
 
-    /** 点掉系统截图授权弹窗（只认系统 UI 的包名，避免误点支付宝页面）。 */
+    /**
+     * 点掉系统截图授权弹窗（只认系统 UI 的包名，避免误点支付宝页面）。
+     *
+     * 真机踩坑：弹窗标题是 "Allow 森林收割机 to record/project the screen?"，
+     * 早期按关键字包含匹配会先命中这条**标题文本**（不可点），戳到的位置在标题中间，
+     * 结果"自动点了"却没生效、采集一直不就绪。现在只认可点击、且文案足够短的按钮。
+     */
     private static boolean autoConfirmSystemDialog() {
         ForestAccessibilityService s = ForestAccessibilityService.get();
         if (s == null) {
             return false;
         }
-        String[] words = {"立即开始", "开始录制", "开始直播", "开始", "允许", "确定",
-                "Start now", "Start", "Allow", "OK"};
-        for (AccessibilityNodeInfo n : s.findClickable(words)) {
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            CharSequence cs = n.getText();
+            String text = cs == null ? "" : cs.toString().trim();
+            if (text.isEmpty() || text.length() > 16) {
+                continue;   // 标题/说明都是长句，直接排除
+            }
+            if (text.contains("?") || text.contains("？")) {
+                continue;
+            }
             String pkg = n.getPackageName() == null ? "" : n.getPackageName().toString();
             if (!isSystemUi(pkg)) {
                 continue;
             }
-            String label = ForestAccessibilityService.label(n);
-            if (label.isEmpty()) {
+            if (!n.isClickable()) {
+                continue;   // 只点按钮本体
+            }
+            String up = text.toUpperCase(java.util.Locale.US);
+            if (up.contains("DENY") || up.contains("CANCEL")
+                    || up.contains("拒绝") || up.contains("取消")) {
+                continue;
+            }
+            if (!isAllowButton(up)) {
                 continue;
             }
             Rect r = new Rect();
@@ -243,7 +262,19 @@ public final class AutoPrep {
                 continue;
             }
             if (s.tap(r.centerX(), r.centerY())) {
-                Logs.i("[自动准备] ② 已自动点击系统弹窗按钮「" + label + "」");
+                Logs.i("[自动准备] ② 已自动点击系统弹窗按钮「" + text + "」");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 授权弹窗里的"同意"按钮文案白名单（英文 ROM 是 ALLOW，中文 ROM 是「立即开始」）。 */
+    private static boolean isAllowButton(String up) {
+        String[] exact = {"ALLOW", "START", "START NOW", "OK", "AGREE", "CONTINUE",
+                "立即开始", "开始录制", "开始录屏", "开始", "允许", "确定", "同意"};
+        for (String e : exact) {
+            if (up.equals(e)) {
                 return true;
             }
         }
