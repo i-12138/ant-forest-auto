@@ -3,7 +3,6 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -48,15 +47,6 @@
             android:showOnLockScreen="true"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
-        <!-- 桌面快捷开关：点一下切换免锁屏（之前没在清单里注册，等于用不了） -->
-        <activity
-            android:name=".LockToggleActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="切换免锁屏"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
         <service
             android:name=".ScreenCaptureService"
             android:exported="false"
@@ -73,18 +63,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!-- 免锁屏的常亮锁（有锁屏密码时用它代替系统免锁屏）。
-             之前漏了这个声明，启动时报 "Unable to start service: not found"，
-             也就是"免锁屏在有密码的机器上完全没生效"的直接原因。 -->
-        <service
-            android:name=".KeepAwakeService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="保持屏幕常亮，使定时任务到点时无需解锁即可执行" />
         </service>
 
         <receiver

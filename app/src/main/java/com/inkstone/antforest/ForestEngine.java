@@ -123,22 +123,11 @@ public class ForestEngine implements Runnable {
             if (Config.captureOnDemand) {
                 ScreenCaptureService.stopCapture(ctx);
             }
-            // 任务结束回到「假常亮」：免锁屏还开着就重新压暗，别让屏幕整夜满亮度
-            if (KeepAwakeService.isRunning()) {
-                FakeScreen.dim(ctx);
-            }
-            // 「真锁屏 + 到点自动解锁」模式：跑完把屏幕锁回去，恢复平时省电状态
-            if (Prefs.autoUnlock(ctx) && Prefs.hasPin(ctx)) {
+            // 跑完把屏幕锁回去：平时就是普通待机（省电），下次到点再自动解锁
+            if (Prefs.hasPin(ctx)) {
                 boolean ok = NoLock.lockNow(ctx);
-                Logs.i("任务结束：已锁屏恢复省电状态（" + (ok ? "成功" : "无障碍未连接，锁屏失败") + "）");
+                Logs.i("任务结束：已锁屏恢复待机（" + (ok ? "成功" : "无障碍未连接，锁屏失败") + "）");
             }
-        }
-    }
-
-    /** 任务开始前把亮度恢复正常：读屏/手势不受影响，也方便人看一眼。 */
-    private void undimForTask() {
-        if (KeepAwakeService.isRunning()) {
-            FakeScreen.restore(ctx);
         }
     }
 
@@ -166,7 +155,6 @@ public class ForestEngine implements Runnable {
                 screenLock.acquire(Config.screenOnMinutes * 60_000L);
                 Logs.i("已点亮屏幕并保持 " + Config.screenOnMinutes + " 分钟");
             }
-            undimForTask();
         } catch (Throwable t) {
             Logs.i("点亮屏幕失败: " + t);
         }

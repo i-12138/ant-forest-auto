@@ -186,44 +186,18 @@ public class MainActivity extends Activity implements Logs.Sink {
         });
         root.addView(cbSched);
 
-        // ---------------- 免锁屏 ----------------
-        TextView secLock = new TextView(this);
-        secLock.setText("免锁屏（开 = 不用解锁；关 = 恢复锁屏/密码）");
-        secLock.setTypeface(Typeface.DEFAULT_BOLD);
-        secLock.setPadding(0, dp(14), 0, dp(4));
-        root.addView(secLock);
+        // ---------------- 到点自动解锁（本应用唯一的解锁方式） ----------------
+        TextView secUnlock = new TextView(this);
+        secUnlock.setText("到点自动解锁（保持真锁屏，最省电）");
+        secUnlock.setTypeface(Typeface.DEFAULT_BOLD);
+        secUnlock.setPadding(0, dp(14), 0, dp(4));
+        root.addView(secUnlock);
 
         lockState = new TextView(this);
         lockState.setTextSize(13);
         lockState.setPadding(0, 0, 0, dp(6));
-        lockState.setText("当前：" + NoLock.describe(this));
+        lockState.setText("到点自动解锁：" + (Prefs.hasPin(this) ? "已就绪（PIN 已保存）" : "未启用（未保存 PIN）"));
         root.addView(lockState);
-
-        root.addView(button("切换免锁屏（开 / 关）", v -> toggleNoLock()));
-        root.addView(button("立即锁屏验证（看是否要密码）", v -> {
-            boolean ok = NoLock.lockNow(this);
-            String msg = ok ? "已锁屏：现在应该需要密码/图案解锁（关闭免锁屏时）"
-                            : "锁屏动作失败：需要无障碍服务在运行（Android 9+）";
-            toast(msg);
-        }));
-        root.addView(button("系统「安全 / 锁屏密码」设置", v -> NoLock.openSecuritySettings(this)));
-
-        TextView lockHint = new TextView(this);
-        lockHint.setTextSize(11);
-        lockHint.setTextColor(Color.GRAY);
-        lockHint.setText("开关两个方向都会真的生效：打开 = 关掉锁屏（有密码时自动改用「常亮锁」，屏幕不熄灭就不会要求解锁）；"
-                + "关闭 = 立刻释放常亮锁并把 lockscreen.disabled 写回 0，屏幕恢复正常熄灭，唤醒必须输密码。"
-                + "\n系统规定「有锁屏密码」时 lockscreen.disabled 一定被忽略，所以有密码的机器走常亮锁这条路。"
-                + "\n需要一次 adb 授权：adb shell pm grant com.inkstone.antforest android.permission.WRITE_SECURE_SETTINGS");
-        lockHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(lockHint);
-
-        // ---------------- 到点自动解锁（真锁屏） ----------------
-        TextView secUnlock = new TextView(this);
-        secUnlock.setText("到点自动解锁（真锁屏，最省电）");
-        secUnlock.setTypeface(Typeface.DEFAULT_BOLD);
-        secUnlock.setPadding(0, dp(14), 0, dp(4));
-        root.addView(secUnlock);
 
         LinearLayout pinRow = new LinearLayout(this);
         pinRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -242,40 +216,26 @@ public class MainActivity extends Activity implements Logs.Sink {
                 return;
             }
             Prefs.setPin(this, p);
-            Logs.i("已保存锁屏 PIN（" + p.length() + " 位，仅存本机）");
-            toast("已保存。勾选「到点自动解锁」并把免锁屏关掉即可");
+            Logs.i("已保存锁屏 PIN（" + p.length() + " 位，仅存本机）；到点将自动输 PIN 解锁");
+            toast("已保存。保存后「到点自动解锁」立即生效（无需其它开关）");
             render();
         });
         pinRow.addView(savePin);
         Button clearPin = button("清除", v -> {
             Prefs.setPin(this, "");
             pinInput.setText("");
-            Logs.i("已清除本机保存的 PIN");
+            Logs.i("已清除本机保存的 PIN（到点将无法自动解锁）");
             render();
         });
         pinRow.addView(clearPin);
         root.addView(pinRow);
 
-        CheckBox cbAutoUnlock = new CheckBox(this);
-        cbAutoUnlock.setText("到点自动解锁（平时真锁屏，到点用无障碍输 PIN）");
-        cbAutoUnlock.setChecked(Prefs.autoUnlock(this));
-        cbAutoUnlock.setOnCheckedChangeListener((b, c) -> {
-            Prefs.setAutoUnlock(this, c);
-            if (c) {
-                if (!Prefs.hasPin(this)) {
-                    toast("请先保存锁屏 PIN");
-                }
-                // 这个模式的前提是"真锁屏"，所以顺手把免锁屏（常亮锁）关掉
-                if (NoLock.isOn(this)) {
-                    NoLock.set(this, false);
-                }
-                Logs.i("已启用：到点自动解锁（真锁屏 + 无障碍输 PIN）");
-            } else {
-                Logs.i("已关闭：到点自动解锁");
-            }
-            render();
-        });
-        root.addView(cbAutoUnlock);
+        root.addView(button("立即锁屏（验证平时待机状态）", v -> {
+            boolean ok = NoLock.lockNow(this);
+            toast(ok ? "已锁屏：屏幕熄灭、需要 PIN 才能进入（和普通待机一样）"
+                     : "锁屏动作失败：需要无障碍服务在运行（Android 9+）");
+        }));
+        root.addView(button("系统「安全 / 锁屏密码」设置", v -> NoLock.openSecuritySettings(this)));
 
         root.addView(button("测试：锁屏 → 5 秒后自动解锁", v -> {
             if (!Prefs.hasPin(this)) {
@@ -289,12 +249,12 @@ public class MainActivity extends Activity implements Logs.Sink {
         TextView unlockHint = new TextView(this);
         unlockHint.setTextSize(11);
         unlockHint.setTextColor(Color.GRAY);
-        unlockHint.setText("原理：平时保持系统真锁屏（最省电，屏幕正常熄灭）；定时到点先点亮屏幕，"
-                + "若停在「滑动解锁」就上滑，再逐位点击锁屏键盘输入本机保存的 PIN，解锁成功后开始收取，"
-                + "收取结束自动锁回去。"
+        unlockHint.setText("原理：应用不做任何「免锁屏/常亮」处理 —— 屏幕该熄就熄，待机和普通手机一样；"
+                + "定时到点先点亮屏幕，若停在「滑动解锁」就上滑，再逐位点击锁屏键盘输入本机保存的 PIN，"
+                + "解锁成功后开始收取，跑完自动把屏幕锁回去。"
+                + "\n保存 PIN 后本功能即生效，没有额外开关。"
                 + "\nPIN 只存在本机 SharedPreferences，manifest 已关闭 allowBackup（不会进云备份）；"
-                + "需要无障碍服务在运行（手势注入）。"
-                + "\n这条路径不需要常亮锁，也不需要伪造距离传感器（sensorservice 只接受系统进程上报）。");
+                + "需要无障碍服务在运行（手势注入）。");
         unlockHint.setPadding(0, dp(4), 0, dp(8));
         root.addView(unlockHint);
 
@@ -375,22 +335,6 @@ public class MainActivity extends Activity implements Logs.Sink {
         if (Prefs.schedEnabled(this) && Prefs.nextTrigger(this) <= 0) {
             Scheduler.schedule(this);
         }
-    }
-
-    private void toggleNoLock() {
-        boolean turnOn = !NoLock.isOn(this);
-        NoLock.Result r = NoLock.set(this, turnOn);
-        Logs.i("免锁屏切换 → " + (turnOn ? "开" : "关") + "：" + r.text.replace('\n', ' '));
-        if (turnOn && r.ok) {
-            // 立刻收起系统锁屏，让"免锁屏"当场可见
-            AutoPrep.dismissKeyguardIfLocked(this);
-        }
-        if (!turnOn && r.ok) {
-            Logs.i("已恢复锁屏；可点「立即锁屏验证」确认是否已经需要密码");
-        }
-        ScreenCaptureService.refreshNotification(this);
-        toast(r.text);
-        render();
     }
 
     private void pickTime() {
@@ -500,13 +444,9 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + (Prefs.schedEnabled(this) ? "\n（平时不执行 ①②、不取帧；到点自动执行并自动排下一天）" : ""));
 
         if (lockState != null) {
-            String mech = NoLock.activeMechanism(this);
-            lockState.setText("当前：" + NoLock.describe(this)
-                    + "\n生效方式：" + (mech == null ? "无" : ("wake".equals(mech) ? "常亮锁" : "系统开关"))
-                    + " ｜ 常亮锁：" + (KeepAwakeService.isRunning() ? "运行中" : "未运行")
-                    + "\nlockscreen.disabled：System=" + NoLock.systemValue(this)
-                    + " Secure=" + NoLock.secureValue(this)
-                    + " ｜ 设备密码：" + (NoLock.isDeviceSecure(this) ? "有" : "无"));
+            lockState.setText("到点自动解锁：" + (Prefs.hasPin(this) ? "已就绪（PIN 已保存）" : "未启用（未保存 PIN）")
+                    + " ｜ 设备密码：" + (NoLock.isDeviceSecure(this) ? "有" : "无")
+                    + " ｜ 屏幕状态：保持真锁屏，平时正常熄灭");
         }
 
         StringBuilder sb = new StringBuilder();

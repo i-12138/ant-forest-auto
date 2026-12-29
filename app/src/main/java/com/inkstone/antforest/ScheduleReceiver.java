@@ -39,12 +39,6 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 Logs.i("开机：恢复定时任务（此时不做 ①②，到点再自动准备）");
                 Scheduler.schedule(context);
             }
-            // 之前开过免锁屏就接着生效：有密码的机器要重新拿常亮锁，否则重启后又会要求解锁
-            try {
-                NoLock.restoreOnBoot(context);
-            } catch (Throwable t) {
-                Logs.i("开机恢复免锁屏失败: " + t);
-            }
             return;
         }
 
@@ -83,8 +77,8 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 }
                 Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap);
 
-                // 「真锁屏 + 到点自动解锁」：平时保持锁屏省电，此刻用保存的 PIN 自己解开
-                if (locked && acc && Prefs.autoUnlock(app) && Prefs.hasPin(app)) {
+                // 到点自动解锁：平时保持真锁屏（省电），此刻用保存的 PIN 自己解开
+                if (locked && acc && Prefs.hasPin(app)) {
                     boolean unlocked = KeyguardUnlock.unlockWithPin(app, 25_000L);
                     Logs.i("到点自动解锁：" + (unlocked ? "成功" : "失败（将退回唤醒界面）"));
                     locked = KeyguardUnlock.isLocked(app);

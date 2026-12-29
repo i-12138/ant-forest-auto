@@ -126,45 +126,14 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    /**
-     * 状态栏图标跟随「免锁屏」状态：
-     *  - 免锁屏开启：琥珀色实心图标 + 通知着色（setColorized），一眼能看出程序处于免锁屏模式
-     *  - 免锁屏关闭：沿用原来的白色图标
-     */
     private Notification buildNotification() {
-        boolean noLock = NoLock.isOn(this);
-        Notification.Builder b = new Notification.Builder(this)
-                .setContentTitle(noLock ? "森林收割机运行中 · 免锁屏" : "森林收割机运行中")
-                .setContentText(noLock
-                        ? "免锁屏已开启：屏幕可正常熄灭，定时到点可自动执行"
-                        : "正在采集屏幕以识别能量球")
+        return new Notification.Builder(this)
+                .setContentTitle("森林收割机运行中")
+                .setContentText("正在采集屏幕以识别能量球（任务结束会自动释放）")
+                .setSmallIcon(R.drawable.ic_stat_off)
                 .setOngoing(true)
-                .setChannelId(CHANNEL_ID);
-        if (noLock) {
-            b.setSmallIcon(R.drawable.ic_stat_on)
-                    .setColor(0xFFFFC107)
-                    .setColorized(true);
-        } else {
-            b.setSmallIcon(R.drawable.ic_stat_off)
-                    .setColor(0xFFFFFFFF)
-                    .setColorized(false);
-        }
-        return b.build();
-    }
-
-    /** 免锁屏状态变化后刷新通知外观。 */
-    public static void refreshNotification(Context c) {
-        try {
-            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null || instance == null) {
-                return;
-            }
-            Notification n = instance.buildNotification();
-            nm.notify(NOTIF_ID, n);
-            Logs.i("通知图标已刷新：" + (NoLock.isOn(c) ? "琥珀色（免锁屏）" : "白色（普通）"));
-        } catch (Throwable t) {
-            Logs.i("刷新通知失败: " + t);
-        }
+                .setChannelId(CHANNEL_ID)
+                .build();
     }
 
     private void startCapture() {
