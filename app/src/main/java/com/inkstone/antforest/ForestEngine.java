@@ -397,6 +397,11 @@ public class ForestEngine implements Runnable {
         int tapsTotal = 0;
         while (running && friends < Config.friendRounds) {
             friends++;
+            // 0) 每轮开始先确认还在森林页（被活动页带走就先退回来）
+            if (!ensureForestPage("好友" + friends)) {
+                Logs.i("[好友] 当前不在森林页且回不去，结束好友收取");
+                break;
+            }
             // 1) 有「一键收」就一直收，直到它消失
             int taps = collectOneKeyUntilGone(friends);
             tapsTotal += taps;
@@ -440,6 +445,30 @@ public class ForestEngine implements Runnable {
         return p;
     }
 
+    /**
+     * 确认还在森林页；一旦被带离（例如误入「森林寻宝」等活动页），先回退，
+     * 回不去再重开森林。返回 false 表示确实回不到森林页。
+     */
+    private boolean ensureForestPage(String where) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        if (s.isForestPage()) {
+            return true;
+        }
+        Logs.i("[" + where + "] 已离开森林页（" + s.activePackage()
+                + " / 标题：" + s.forestTitle() + "），回退");
+        s.back();
+        sleep(1500);
+        if (s.isForestPage()) {
+            return true;
+        }
+        s.back();
+        sleep(1500);
+        return ensureForest();
+    }
+
     /** 反复点「一键收」直到按钮消失（连续两帧都找不到才算消失）。返回点击次数。 */
     private int collectOneKeyUntilGone(int friendIndex) {
         ForestAccessibilityService s = svc();
@@ -450,6 +479,11 @@ public class ForestEngine implements Runnable {
         int miss = 0;
         int guard = Math.max(1, Config.oneKeyTaps);
         while (running && taps < guard) {
+            // 只在森林页上操作：不在就先退回来，避免在活动页上乱点
+            if (!ensureForestPage("好友" + friendIndex)) {
+                Logs.i("[好友" + friendIndex + "] 回不到森林页，结束这一位的收取");
+                break;
+            }
             Point p = findOneKey();
             if (p == null) {
                 if (++miss >= 2) {
@@ -465,6 +499,10 @@ public class ForestEngine implements Runnable {
             taps++;
             ballTaps++;
             sleep(1500);
+            if (!s.isForestPage()) {
+                // 万一「一键收」旁边就是活动入口，点完发现被带走了，立刻退回
+                ensureForestPage("好友" + friendIndex + "·点击后");
+            }
         }
         if (taps > 0) {
             Logs.i("[好友" + friendIndex + "] 「一键收」共点 " + taps + " 次，按钮已消失");
@@ -478,6 +516,12 @@ public class ForestEngine implements Runnable {
             if (i > 0) {
                 sleep(Config.oneKeyWaitGap);
             }
+            if (!ForestAccessibilityService.get().isForestPage()) {
+                Logs.i("等待「一键收」时发现已离开森林页，先退回");
+                if (!ensureForestPage("等一键收")) {
+                    return false;
+                }
+            }
             if (findOneKey() != null) {
                 Logs.i("「一键收」已出现（第 " + (i + 1) + " 次采样）");
                 return true;
@@ -488,34 +532,47 @@ public class ForestEngine implements Runnable {
 
     /**
      * 点一次「找能量」进入下一位好友。
-     * 返回 true 表示点击已经发出去（是否真的切到下一位好友由后面的「一键收」判断）。
+     *
+     * 关键约束：**只在真的识别到「找能量」药丸按钮时才点击**。
+     * 旧版定位失败时用固定坐标 (936,1572) 兜底，那个位置在部分页面上正好是
+     * 「森林寻宝」等活动入口，于是"收好友能量"会莫名其妙跳到寻宝页 —— 这里彻底去掉盲点。
+     *
+     * @return true 表示已经发起点击并切到了好友森林
      */
     private boolean clickFindEnergy() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
-        boolean tapped = false;
+        if (!ensureForestPage("找能量")) {
+            Logs.i("不在森林页，放弃点「找能量」");
+            return false;
+        }
         int tries = Math.max(1, Config.findEnergyTries);
         for (int attempt = 1; attempt <= tries && running; attempt++) {
             Point p = null;
-            Bitmap bmp = ScreenCaptureService.grab();
-            if (bmp != null) {
-                p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
-                bmp.recycle();
+            for (int k = 0; k < 4 && p == null && running; k++) {
+                Bitmap bmp = ScreenCaptureService.grab();
+                if (bmp != null) {
+                    p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
+                    bmp.recycle();
+                }
+                if (p == null) {
+                    sleep(700);
+                }
             }
             if (p == null) {
-                p = new Point(Math.round(Config.findEnergyX * scaleX),
-                        Math.round(Config.findEnergyY * scaleY));
-                Logs.i("没定位到「找能量」，用兜底坐标 " + p.x + "," + p.y);
-            } else {
-                Logs.i("定位到「找能量」@" + p.x + "," + p.y);
+                Logs.i("第" + attempt + "次没识别到「找能量」按钮（不盲点，避免误入活动页）");
+                if (s.dismissPopups()) {
+                    sleep(800);
+                }
+                continue;
             }
+            Logs.i("定位到「找能量」@" + p.x + "," + p.y);
             if (!s.tap(p.x, p.y)) {
                 Logs.i("「找能量」手势下发失败");
                 continue;
             }
-            tapped = true;
             for (int w = 0; w < 5 && running; w++) {
                 sleep(900);
                 if (s.isFriendForest() || findOneKey() != null) {
@@ -524,12 +581,15 @@ public class ForestEngine implements Runnable {
                 }
             }
             Logs.i("第" + attempt + "次点「找能量」后页面未切换（标题：" + s.forestTitle() + "）");
+            if (!ensureForestPage("找能量·点击后")) {
+                return false;
+            }
             if (s.dismissPopups()) {
                 Logs.i("已关闭挡路弹窗，再试一次");
                 sleep(1200);
             }
         }
-        return tapped;
+        return false;
     }
 
     // ------------------------------------------------------------ 领奖励
@@ -642,6 +702,16 @@ public class ForestEngine implements Runnable {
 
             if (isClaim) {
                 claimed++;
+                // 领取类按钮理论上就地到账、不跳转；万一被带进活动页（森林寻宝等），退回并拉黑
+                if (!s.isForestPage() && s.activePackage().contains("Alipay")) {
+                    Logs.i("「领取」把页面带走了（标题：" + s.forestTitle() + "），返回并跳过该项");
+                    skipped.add(label);
+                    s.back();
+                    sleep(1300);
+                    if (!ensureOwnForest() || !openRewardPanel(s)) {
+                        return;
+                    }
+                }
             } else {
                 browsed++;
                 // 活动页里可能有「抽奖」大按钮（森林寻宝：立即抽奖 / 收下奖励），先帮它点掉

@@ -116,24 +116,6 @@ public final class Prefs {
         sp(c).edit().putBoolean("nolock_on", v).apply();
     }
 
-    // ---------------- 假常亮：压暗前的亮度 ----------------
-
-    public static boolean hasDimBackup(Context c) {
-        return sp(c).contains("dim_brightness");
-    }
-
-    public static int dimBackup(Context c) {
-        return sp(c).getInt("dim_brightness", -1);
-    }
-
-    public static void setDimBackup(Context c, int v) {
-        sp(c).edit().putInt("dim_brightness", v).apply();
-    }
-
-    public static void clearDimBackup(Context c) {
-        sp(c).edit().remove("dim_brightness").apply();
-    }
-
     // ---------------- 到点自动解锁（真锁屏 + 无障碍输 PIN） ----------------
 
     /** 本机保存的锁屏 PIN（用户明确同意落盘；manifest 已关 allowBackup，不会进云备份）。 */
@@ -156,5 +138,14 @@ public final class Prefs {
 
     public static void setAutoUnlock(Context c, boolean v) {
         sp(c).edit().putBoolean("auto_unlock", v).apply();
+    }
+
+    /** 屏幕常亮（最耗电，默认关）：关着时免锁屏只负责"到点自动解锁"，屏幕该熄就熄。 */
+    public static boolean screenAlwaysOn(Context c) {
+        return sp(c).getBoolean("screen_always_on", false);
+    }
+
+    public static void setScreenAlwaysOn(Context c, boolean v) {
+        sp(c).edit().putBoolean("screen_always_on", v).apply();
     }
 }

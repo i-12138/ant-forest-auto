@@ -40,18 +40,4 @@ public final class NoLock {
         return s.lockScreen();
     }
 
-    /** 打开系统「安全 / 锁屏密码」页，方便设置或修改 PIN。 */
-    public static void openSecuritySettings(Activity a) {
-        String[] actions = {"android.settings.SECURITY_SETTINGS", "android.settings.SETTINGS"};
-        for (String action : actions) {
-            try {
-                Intent i = new Intent(action);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                a.startActivity(i);
-                return;
-            } catch (Throwable ignored) {
-            }
-        }
-        Logs.i("打不开系统安全设置");
-    }
 }
