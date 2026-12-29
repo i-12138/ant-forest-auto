@@ -32,8 +32,11 @@ public final class Config {
      */
     public static int[][] drawSkinTabs = {{315, 240}, {650, 215}};
 
-    /** 切换皮肤后画面差异阈值，低于它认为"没切换"（或本来就只有这一个皮肤）。 */
-    public static float drawSkinSwitchDiff = 0.15f;
+    /**
+     * 切换皮肤后画面差异阈值，低于它认为"没切换"（或本来就只有这一个皮肤）。
+     * 实测：点当前皮肤的标签是无操作，差异约 0.10（动画抖动）；真的切换是 0.86。
+     */
+    public static float drawSkinSwitchDiff = 0.25f;
 
     /** 最多处理几个皮肤，防止来回抖动。 */
     public static int drawMaxSkins = 3;

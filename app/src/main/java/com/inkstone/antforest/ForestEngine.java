@@ -881,7 +881,15 @@ public class ForestEngine implements Runnable {
         // 只做每日签到（其它任务一律不点）
         if (tapDailySignIn(s)) {
             sleep(3000);
-            int after = readDrawChances(s);
+            // 签到后 +1 次机会，但页面刷新有延迟：轮询几次，等到次数变化再继续
+            int after = -1;
+            for (int i = 0; i < 5 && running; i++) {
+                sleep(1500);
+                after = readDrawChances(s);
+                if (after > 0) {
+                    break;
+                }
+            }
             Logs.i("[抽奖] " + tag + "：签到后剩余 " + (after < 0 ? "未知" : after + " 次"));
         } else {
             Logs.i("[抽奖] " + tag + "：没有可点的「签到」（今天已签过）");
