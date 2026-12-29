@@ -17,8 +17,10 @@ import android.widget.FrameLayout;
 
 /**
  * 定时唤醒界面：亮屏 → 尝试解除锁屏 → 条件满足就启动收取。
- * 锁屏状态下 MediaProjection 取不到画面，所以必须先解锁；
- * 解不开就发通知提醒人工处理，绝不静默失败。
+ *
+ * 注意：这里用半透明主题而不是 Theme.NoDisplay。
+ * NoDisplay 主题要求 onCreate 里立刻 finish()，否则会抛
+ * "did not call finish() prior to onResume() completing" 崩溃。
  */
 public class LaunchActivity extends Activity {
 
@@ -26,6 +28,7 @@ public class LaunchActivity extends Activity {
     private static final int NOTIF = 2001;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean started;
     private int waited;
 
     @Override
@@ -35,31 +38,48 @@ public class LaunchActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
         setContentView(new FrameLayout(this));
-        Logs.i("定时唤醒：亮屏并检查锁屏状态");
+    }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (started) {
+            return;
+        }
+        started = true;
+        // 等 resume 完成后（切到主线程队列）再开始处理，避免生命周期冲突
+        handler.post(this::beginFlow);
+    }
+
+    private void beginFlow() {
+        Logs.i("定时唤醒：亮屏并检查锁屏状态");
         KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         if (km != null && km.isKeyguardLocked()) {
             Logs.i("屏幕已锁定，请求解锁");
-            km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
-                @Override
-                public void onDismissSucceeded() {
-                    Logs.i("解锁成功");
-                    handler.postDelayed(LaunchActivity.this::tryStart, 1500);
-                }
+            try {
+                km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+                    @Override
+                    public void onDismissSucceeded() {
+                        Logs.i("解锁成功");
+                        handler.postDelayed(LaunchActivity.this::tryStart, 1500);
+                    }
 
-                @Override
-                public void onDismissCancelled() {
-                    notifyNeedUnlock("定时收取需要解锁手机");
-                    finish();
-                }
+                    @Override
+                    public void onDismissCancelled() {
+                        notifyNeedUnlock("定时收取需要解锁手机");
+                        finishLater();
+                    }
 
-                @Override
-                public void onDismissError() {
-                    notifyNeedUnlock("解锁失败，定时收取已跳过");
-                    finish();
-                }
-            });
-            // 兜底：等待人工解锁最多 90 秒
+                    @Override
+                    public void onDismissError() {
+                        notifyNeedUnlock("解锁失败，定时收取已跳过");
+                        finishLater();
+                    }
+                });
+            } catch (Throwable t) {
+                Logs.i("请求解锁异常: " + t);
+            }
+            // 兜底：轮询等待人工解锁，最多 90 秒
             pollUnlock();
         } else {
             handler.postDelayed(this::tryStart, 1200);
@@ -67,7 +87,7 @@ public class LaunchActivity extends Activity {
     }
 
     private void pollUnlock() {
-        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        final KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -83,28 +103,35 @@ public class LaunchActivity extends Activity {
                     handler.postDelayed(this, 3000);
                 } else {
                     notifyNeedUnlock("等待解锁超时，定时收取已跳过");
-                    finish();
+                    finishLater();
                 }
             }
         }, 3000);
     }
 
     private void tryStart() {
+        if (isFinishing()) {
+            return;
+        }
         if (ForestAccessibilityService.get() == null) {
             Logs.i("定时执行失败：无障碍服务未连接");
             notifyNeedUnlock("无障碍服务未连接，请在设置里重新开启");
-            finish();
+            finishLater();
             return;
         }
         if (!ScreenCaptureService.isReady()) {
             Logs.i("定时执行失败：屏幕采集未就绪");
             notifyNeedUnlock("截图授权已失效，请打开 App 重新授权");
-            finish();
+            finishLater();
             return;
         }
         Logs.i("定时执行：条件满足，开始收取");
         ForestEngine.start(getApplicationContext());
-        finish();
+        finishLater();
+    }
+
+    private void finishLater() {
+        handler.postDelayed(this::finish, 200);
     }
 
     private void notifyNeedUnlock(String text) {
