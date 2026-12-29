@@ -144,6 +144,38 @@ public class MainActivity extends Activity implements Logs.Sink {
         });
         root.addView(cbSched);
 
+        // ---------------- 免锁屏 ----------------
+        TextView secLock = new TextView(this);
+        secLock.setText("免锁屏（定时执行前先打开）");
+        secLock.setTypeface(Typeface.DEFAULT_BOLD);
+        secLock.setPadding(0, dp(14), 0, dp(4));
+        root.addView(secLock);
+
+        TextView lockState = new TextView(this);
+        lockState.setTextSize(13);
+        lockState.setPadding(0, 0, 0, dp(6));
+        lockState.setText(KeepAwakeService.isRunning()
+                ? "当前：已开启（屏幕常亮，不会自动锁屏）"
+                : "当前：已关闭（屏幕会正常自动熄灭）");
+        root.addView(lockState);
+
+        root.addView(button("切换免锁屏（开 / 关）", v -> {
+            if (KeepAwakeService.isRunning()) {
+                KeepAwakeService.stop(this);
+                Logs.i("免锁屏：已关闭");
+            } else {
+                KeepAwakeService.start(this);
+                Logs.i("免锁屏：已开启");
+            }
+            new android.os.Handler(getMainLooper()).postDelayed(this::render, 600);
+            new android.os.Handler(getMainLooper()).postDelayed(
+                    () -> lockState.setText(KeepAwakeService.isRunning()
+                            ? "当前：已开启（屏幕常亮，不会自动锁屏）"
+                            : "当前：已关闭（屏幕会正常自动熄灭）"), 700);
+        }));
+
+        root.addView(button("在桌面创建「免锁屏」快捷开关", v -> pinShortcut()));
+
         // ---------------- 调试 ----------------
         root.addView(button("抓取控件树（调试）", v -> {
             ForestAccessibilityService s = ForestAccessibilityService.get();
@@ -200,6 +232,31 @@ public class MainActivity extends Activity implements Logs.Sink {
             render();
         }, Prefs.hour(this), Prefs.minute(this), true);
         d.show();
+    }
+
+    /** 在桌面固定一个「免锁屏」开关快捷方式。 */
+    private void pinShortcut() {
+        try {
+            android.content.pm.ShortcutManager sm =
+                    (android.content.pm.ShortcutManager) getSystemService(SHORTCUT_SERVICE);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                Logs.i("当前桌面不支持固定快捷方式，请直接用上面的切换按钮");
+                return;
+            }
+            android.content.pm.ShortcutInfo si = new android.content.pm.ShortcutInfo.Builder(
+                    this, "toggle_keepawake")
+                    .setShortLabel("免锁屏")
+                    .setLongLabel("免锁屏 开/关")
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(
+                            this, android.R.drawable.ic_lock_idle_lock))
+                    .setIntent(new Intent(this, LockToggleActivity.class)
+                            .setAction(Intent.ACTION_VIEW))
+                    .build();
+            boolean ok = sm.requestPinShortcut(si, null);
+            Logs.i("请求在桌面创建「免锁屏」开关：" + (ok ? "已发起，请在弹窗里确认" : "被拒绝"));
+        } catch (Throwable t) {
+            Logs.i("创建快捷方式失败: " + t);
+        }
     }
 
     private int parseInt(String s, int def) {

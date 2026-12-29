@@ -44,6 +44,17 @@
             android:showOnLockScreen="true"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
+        <activity
+            android:name=".LockToggleActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".KeepAwakeService"
+            android:exported="false" />
+
         <service
             android:name=".ScreenCaptureService"
             android:exported="false"
