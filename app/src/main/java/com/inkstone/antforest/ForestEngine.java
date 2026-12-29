@@ -369,6 +369,11 @@ public class ForestEngine implements Runnable {
                 }
             }
             Logs.i("第" + attempt + "次点「找能量」未进入好友森林，当前：" + s.forestTitle());
+            // 可能被活动弹窗挡住，先关掉再重试
+            if (s.dismissPopups()) {
+                Logs.i("已关闭挡路弹窗，重试");
+                sleep(1200);
+            }
         }
         return false;
     }
@@ -423,7 +428,7 @@ public class ForestEngine implements Runnable {
         for (int i = 0; i < 8 && running; i++) {
             AccessibilityNodeInfo picked = null;
             String label = null;
-            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与")) {
+            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与", "去抽奖")) {
                 String l = ForestAccessibilityService.label(n);
                 if (l.contains("已领取") || l.contains("淘宝") || skipped.contains(l)) {
                     continue;

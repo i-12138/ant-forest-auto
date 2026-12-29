@@ -249,6 +249,11 @@ public class ForestAccessibilityService extends AccessibilityService {
         return ok;
     }
 
+    /** 关掉挡路的安全提示/活动弹窗（只点安全的确认类按钮）。 */
+    public boolean dismissPopups() {
+        return clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不", "关闭奖励弹窗");
+    }
+
     /** 导出控件树到 files/tree.txt。 */
     public String dumpTree() {
         StringBuilder sb = new StringBuilder();
