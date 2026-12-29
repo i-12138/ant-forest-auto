@@ -36,6 +36,37 @@ Android 无障碍服务 + 屏幕取帧实现的支付宝蚂蚁森林自动化工
 - **版本号自动递增**：`versionCode = 1000 + GITHUB_RUN_NUMBER`，`versionName = 1.0.<run_number>`
 - **固定签名**：首次构建由 CI 用 `keytool` 生成 `app/antforest.jks` 并提交回仓库，之后所有构建签名一致，可直接覆盖安装/升级
 
+## 状态栏图标（免锁屏指示）
+
+运行时的常驻通知图标会跟随「免锁屏」状态：
+
+| 免锁屏 | 图标 | 通知外观 |
+| --- | --- | --- |
+| 开启 | 琥珀色实心圆（`ic_stat_on`，`#FFC107`） | `setColorized(true)` + `setColor(琥珀)`，标题带「· 免锁屏」 |
+| 关闭 | 白色圆环（`ic_stat_off`） | 普通样式，标题「森林收割机运行中」 |
+
+切换开关时会调用 `ScreenCaptureService.refreshNotification()` 立即刷新，无需重启采集服务。
+
+> 注意：Android 状态栏的小图标本身会被系统统一着色，若某些 ROM 把彩色小图标也染成白色，
+> 通知栏底色与标题仍能体现状态；此时可改用「通知栏着色 + 图标形状区分」的判读方式。
+
+## 在 EMUI 上安装 APK（绕过华为安装检查）
+
+EMUI 会在 `com.android.packageinstaller` 里插入一层「App Guard」安全提示页（`About App Guard` / `INSTALL` / `CANCEL`），
+点 INSTALL 才能继续。可用的辅助手段（实测）：
+
+```bash
+# 关掉「未知来源」确认与 ADB 安装校验
+adb shell settings put global verifier_verify_adb_installs 0
+adb shell settings put global install_non_market_apps 1
+
+# 禁用华为应用市场（其安装分发/风险检查服务随之失效；可恢复）
+adb shell pm disable-user --user 0 com.huawei.appmarket    # 恢复：pm enable com.huawei.appmarket
+```
+
+如果出现 `Failure calling service package: Failed transaction`，说明包管理服务被中断的安装会话卡住，
+**重启手机即可恢复**（重启后需重新授权截图权限）。
+
 ## 使用
 
 1. 安装 APK，打开「森林收割机」
