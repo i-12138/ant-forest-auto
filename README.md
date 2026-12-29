@@ -95,11 +95,25 @@ App 首页「定时收取」区域：
 **Android 10 的后台启动 Activity 限制**，与有没有锁屏密码无关（实测清空 PIN、甚至
 `locksettings set-disabled true` 都无效）。最终用三件套解决：
 
-1. **系统 Smart Lock（智能解锁）**：到点时设备通常处于「已解锁」状态，`isKeyguardLocked()` 为 false
+1. **免锁屏开关（推荐）**：桌面快捷方式一点即开，App 内持有一把 `SCREEN_BRIGHT_WAKE_LOCK`，
+   屏幕不会自动熄灭、也就不会进锁屏。不需要改锁屏密码、不依赖 Smart Lock、不依赖充电状态。
+   （也可用系统 Smart Lock 让设备保持「已解锁」）
 2. **悬浮窗权限 `SYSTEM_ALERT_WINDOW`**：这是 Android 10 后台启动 Activity 的合法豁免项
    （`adb shell appops set com.inkstone.antforest SYSTEM_ALERT_WINDOW allow`，或设置里手动开「显示在其他应用上层」）
 3. **到点直接启引擎**：`ScheduleReceiver` 里判断「未锁屏 + 无障碍已连 + 采集就绪」后直接
    `ForestEngine.start()`，**完全不启动任何 Activity**
+
+只开「免锁屏」、关掉 Smart Lock、不插电的实测日志（2026-12-29 12:42）：
+
+```
+12:42:00.046  定时任务到点，唤醒屏幕执行
+12:42:00.067  到点状态：锁屏=false 无障碍=true 采集=true
+12:42:00.088  已在广播内直接启动引擎（无需界面）
+12:42:00.099  已用深链打开蚂蚁森林
+```
+
+免锁屏开关的两个方向也都实测过：点一下日志 `免锁屏：已关闭`、唤醒锁释放；
+再点一下 `免锁屏：已开启`、`SCREEN_BRIGHT_WAKE_LOCK 'antforest:keepawake'` 重新持有。
 
 实测日志（2026-12-29 12:27）：
 
