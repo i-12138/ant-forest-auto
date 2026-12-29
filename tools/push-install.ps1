@@ -160,7 +160,27 @@ if ($lock.On) {
     Write-Host '1) 当前就是密码锁屏，直接安装（只需输 PIN）' -ForegroundColor Cyan
 }
 
-Write-Host '2) 覆盖安装…' -ForegroundColor Cyan
+Write-Host '2) 唤醒并解锁屏幕…' -ForegroundColor Cyan
+Sh 'svc power stayon true' | Out-Null
+Sh 'input keyevent KEYCODE_WAKEUP' | Out-Null
+Start-Sleep -Milliseconds 800
+$locked = ((Sh 'dumpsys window' | Select-String -Pattern 'isStatusBarKeyguard=true' | Measure-Object).Count -gt 0)
+if ($locked) {
+    Sh 'input swipe 540 1800 540 500 250' | Out-Null
+    Start-Sleep -Milliseconds 1200
+    if ($Pin) {
+        Sh "input text $Pin" | Out-Null
+        Start-Sleep -Milliseconds 400
+        Sh 'input keyevent 66' | Out-Null
+        Start-Sleep -Seconds 2
+        Write-Host '   已用 PIN 解锁' -ForegroundColor DarkGray
+    } else {
+        Write-Host '   >>> 请在手机上输入 PIN 解锁（安装界面在熄屏时点不到）' -ForegroundColor Yellow
+        Start-Sleep -Seconds 6
+    }
+}
+
+Write-Host '3) 覆盖安装…' -ForegroundColor Cyan
 $beforeTime = Get-UpdateTime
 & $Adb push $Apk /data/local/tmp/push_install.apk | Out-Null
 Sh 'nohup pm install -r -t /data/local/tmp/push_install.apk > /data/local/tmp/push_install.log 2>&1 &' | Out-Null
@@ -174,7 +194,7 @@ if (-not $after -or $afterTime -eq $beforeTime) {
 }
 Write-Host "   版本：$before -> $after（更新于 $afterTime）" -ForegroundColor Green
 
-Write-Host '3) 处理免锁屏状态…' -ForegroundColor Cyan
+Write-Host '4) 处理免锁屏状态…' -ForegroundColor Cyan
 if ($lock.On -and -not $NoRestore) {
     $cur = Get-LockState
     if (-not $cur.On) {
@@ -186,7 +206,7 @@ if ($lock.On -and -not $NoRestore) {
     Write-Host '   保持密码锁屏（未开启免锁屏）'
 }
 
-Write-Host '4) 补授权限…' -ForegroundColor Cyan
+Write-Host '5) 补授权限…' -ForegroundColor Cyan
 Sh "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS" | Out-Null
 Sh "appops set $pkg SYSTEM_ALERT_WINDOW allow" | Out-Null
 Sh "am start -n $pkg/.MainActivity" | Out-Null
