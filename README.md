@@ -234,6 +234,54 @@ adb shell pm disable-user --user 0 com.huawei.appmarket    # 恢复：pm enable 
 如果出现 `Failure calling service package: Failed transaction`，说明包管理服务被中断的安装会话卡住，
 **重启手机即可恢复**（重启后需重新授权截图）。
 
+### 升级安装：先回到「密码锁屏」再装（重要）
+
+EMUI 的安装安全校验在两种锁屏状态下要的东西不一样：
+
+| 安装时的锁屏状态 | 校验要求 |
+| --- | --- |
+| 密码/图案锁屏（`lockscreen.disabled=0`） | 只输一次**锁屏 PIN** 即可 |
+| 免锁屏（`lockscreen.disabled=1` 或常亮锁模式） | 改要**华为账号密码**，多一道麻烦 |
+
+所以升级流程固定为「先恢复密码锁屏 → 装 → 装完还原免锁屏」，已脚本化：
+
+```powershell
+# 只看当前状态和计划
+.\tools\push-install.ps1 -Apk .\ant-forest-auto-1.0.51.apk -DryRun
+
+# 真正安装（自动点 CONTINUE / 勾选风险确认 / INSTALL；PIN 可自动输）
+.\tools\push-install.ps1 -Apk .\ant-forest-auto-1.0.51.apk -Pin ******
+```
+
+脚本做的事：
+
+1. 读 `settings get secure|system lockscreen.disabled` + `antforest:keepawake` 判断免锁屏是否生效；
+2. 若生效 → 点一次 App 内的「切换免锁屏」关掉（走 App 自己的逻辑，同时释放常亮锁）；
+3. `pm install -r`，并用 uiautomator 自动点掉 `CONTINUE`、勾选“我了解风险”、点 `INSTALL`、自动输 PIN；
+4. 用 `lastUpdateTime` 变化确认真的装进去了（覆盖同版本号时 `versionName` 不会变）；
+5. 装完把免锁屏恢复成原状态，并补回 `WRITE_SECURE_SETTINGS` 与悬浮窗权限。
+
+实测（2026-12-29 21:22）：`versionName=1.0.51`、`lastUpdateTime=21:22:54`，
+`/data/local/tmp/push_install.log` 输出 `Success`。
+
+### 为什么不做「应用存一个 PIN，开关时自动改系统锁屏密码」
+
+这个思路能省一次输入，但在 Android 10 上做不到，而且不安全：
+
+- 清除/重设锁屏凭据的唯一编程接口是 `DevicePolicyManager.resetPassword` / `setPasswordQuality`，
+  从 Android 8 起**只对 Device Owner / Profile Owner 开放**，普通设备管理器调用抛 `SecurityException`；
+- 成为 Device Owner 需要 `adb shell dpm set-device-owner`，且要求设备**没有任何账号**——
+  已登录华为账号的机器会直接失败（`already some accounts on the device`），要清机重配；
+- `settings put secure lockscreen.disabled` 属系统私有键，第三方即使有 `WRITE_SECURE_SETTINGS`
+  也会被拒（实测 `IllegalArgumentException: You cannot change private secure settings.`）；
+- 把锁屏 PIN 明文存进 `SharedPreferences` 属于把设备凭据落盘，而本应用 `allowBackup="true"`，
+  会被云备份带走；用「省一次输入」换这个风险不划算。
+
+因此默认方案保持：**有密码 → 常亮锁保证不用解锁；升级时用上面的脚本把状态临时切回密码锁屏**。
+如果确实想要「应用自己改锁屏密码」，唯一可行形态是 Device Owner 模式（需清机 + `dpm set-device-owner`），
+可以再单独做一条受 `isDeviceOwnerApp` 保护的分支。
+
+
 ## 使用
 
 1. 安装 APK，打开「森林收割机」
