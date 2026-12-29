@@ -63,9 +63,15 @@ public class ForestEngine implements Runnable {
 
     private ForestEngine(Context ctx) {
         this.ctx = ctx;
-        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        // 必须用真实屏幕尺寸（含导航栏），否则坐标会整体偏移一个导航栏高度
+        DisplayMetrics dm = new DisplayMetrics();
+        android.view.WindowManager wm =
+                (android.view.WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+        wm.getDefaultDisplay().getRealMetrics(dm);
         this.scaleX = dm.widthPixels / (float) Config.BASE_W;
         this.scaleY = dm.heightPixels / (float) Config.BASE_H;
+        Logs.i("屏幕 " + dm.widthPixels + "x" + dm.heightPixels
+                + " 缩放 " + scaleX + "/" + scaleY);
     }
 
     private ForestAccessibilityService svc() {
@@ -145,6 +151,26 @@ public class ForestEngine implements Runnable {
         openForest();
         sleep(8000);
         return s.isForestPage();
+    }
+
+    /** 回到「自己的」森林（好友页标题形如 "xxx's Ant Forest"）。 */
+    private boolean ensureOwnForest() {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        for (int i = 0; i < 3 && running; i++) {
+            String t = s.forestTitle();
+            if (t != null && !t.contains("'s Ant Forest")) {
+                return true;
+            }
+            Logs.i("当前在好友森林（" + t + "），返回自己的森林");
+            s.back();
+            sleep(2000);
+        }
+        openForest();
+        sleep(8000);
+        return s.isForestPage() && !s.isFriendForest();
     }
 
     private void sleep(long ms) {
@@ -378,8 +404,10 @@ public class ForestEngine implements Runnable {
         if (s == null) {
             return;
         }
-        if (!s.isForestPage()) {
-            ensureForest();
+        // 「领奖励」只在"自己的"森林里有，先回到自己的森林
+        if (!ensureOwnForest()) {
+            Logs.i("回不到自己的森林，跳过领奖励");
+            return;
         }
         boolean opened = false;
         for (int attempt = 1; attempt <= 3 && running && !opened; attempt++) {
@@ -439,6 +467,22 @@ public class ForestEngine implements Runnable {
         int done = 0;
         for (int i = 0; i < 4 && running; i++) {
             List<AccessibilityNodeInfo> acts = s.findClickable("去看看", "逛一逛", "去参与");
+            // 跳过会跳到淘宝等外部 App 的任务，降低风险
+            AccessibilityNodeInfo picked = null;
+            for (AccessibilityNodeInfo c : acts) {
+                if (ForestAccessibilityService.label(c).contains("淘宝")) {
+                    continue;
+                }
+                picked = c;
+                break;
+            }
+            if (picked != null) {
+                acts = new ArrayList<>();
+                acts.add(picked);
+            } else {
+                Logs.i("剩余任务都要跳淘宝，跳过");
+                break;
+            }
             if (acts.isEmpty()) {
                 Logs.i("没有更多「去看看」类任务");
                 break;
