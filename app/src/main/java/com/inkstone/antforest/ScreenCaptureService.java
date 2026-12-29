@@ -51,6 +51,8 @@ public class ScreenCaptureService extends Service {
     private ImageReader reader;
     private HandlerThread thread;
     private Handler handler;
+    /** 保护 cached 的读写与回收，避免跨线程 use-after-free（曾导致 native 崩溃）。 */
+    private final Object lock = new Object();
     private volatile Bitmap cached;
     private volatile long lastCapture;
     private int width;
@@ -171,10 +173,17 @@ public class ScreenCaptureService extends Service {
                 lastCapture = now;
                 Bitmap bmp = toBitmap(img);
                 if (bmp != null) {
-                    Bitmap old = cached;
-                    cached = bmp;
+                    Bitmap old;
+                    // 与 grab() 用同一把锁交换，避免"主线程正在 copy、采集线程已 recycle"的 use-after-free
+                    synchronized (lock) {
+                        old = cached;
+                        cached = bmp;
+                    }
                     if (old != null && !old.isRecycled()) {
-                        old.recycle();
+                        try {
+                            old.recycle();
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -215,15 +224,17 @@ public class ScreenCaptureService extends Service {
         return bmp;
     }
 
-    private synchronized Bitmap copyCached() {
-        Bitmap c = cached;
-        if (c == null || c.isRecycled()) {
-            return null;
-        }
-        try {
-            return c.copy(Bitmap.Config.ARGB_8888, false);
-        } catch (Throwable t) {
-            return null;
+    private Bitmap copyCached() {
+        synchronized (lock) {
+            Bitmap c = cached;
+            if (c == null || c.isRecycled()) {
+                return null;
+            }
+            try {
+                return c.copy(Bitmap.Config.ARGB_8888, false);
+            } catch (Throwable t) {
+                return null;
+            }
         }
     }
 
@@ -249,10 +260,16 @@ public class ScreenCaptureService extends Service {
             }
         } catch (Throwable ignored) {
         }
-        Bitmap c = cached;
-        cached = null;
+        Bitmap c;
+        synchronized (lock) {
+            c = cached;
+            cached = null;
+        }
         if (c != null && !c.isRecycled()) {
-            c.recycle();
+            try {
+                c.recycle();
+            } catch (Throwable ignored) {
+            }
         }
         Logs.i("屏幕采集已停止");
         super.onDestroy();
