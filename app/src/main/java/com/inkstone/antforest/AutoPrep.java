@@ -85,7 +85,8 @@ public final class AutoPrep {
 
     public static void openAccessibilitySettings(Context c) {
         try {
-            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS);
+            // 没有公开常量，直接用系统 action 字符串（API 26+）
+            Intent i = new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS");
             i.putExtra("android.provider.extra.COMPONENT_NAME", accComponent(c));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             c.startActivity(i);
