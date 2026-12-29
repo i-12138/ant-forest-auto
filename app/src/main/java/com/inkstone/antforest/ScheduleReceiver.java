@@ -80,8 +80,10 @@ public class ScheduleReceiver extends BroadcastReceiver {
                         .setFullScreenIntent(full, true)
                         .setAutoCancel(true)
                         .build();
-                nm.notify(NOTIF_ALARM, n);
+                nm.notify(NOTIF_ALARM + (int) (System.currentTimeMillis() / 1000 % 5000), n);
                 Logs.i("已发出全屏意图通知");
+                // 立刻把上一条旧的清掉，保证下次全屏意图还能重新触发
+                nm.cancel(NOTIF_ALARM);
             }
         } catch (Throwable t) {
             Logs.i("全屏意图通知失败: " + t);
