@@ -218,6 +218,86 @@ public class MainActivity extends Activity implements Logs.Sink {
         lockHint.setPadding(0, dp(4), 0, dp(8));
         root.addView(lockHint);
 
+        // ---------------- 到点自动解锁（真锁屏） ----------------
+        TextView secUnlock = new TextView(this);
+        secUnlock.setText("到点自动解锁（真锁屏，最省电）");
+        secUnlock.setTypeface(Typeface.DEFAULT_BOLD);
+        secUnlock.setPadding(0, dp(14), 0, dp(4));
+        root.addView(secUnlock);
+
+        LinearLayout pinRow = new LinearLayout(this);
+        pinRow.setOrientation(LinearLayout.HORIZONTAL);
+        pinRow.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText pinInput = new EditText(this);
+        pinInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pinInput.setHint("锁屏 PIN");
+        pinInput.setTextSize(13);
+        pinInput.setText(Prefs.pin(this));
+        pinRow.addView(pinInput, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button savePin = button("保存", v -> {
+            String p = pinInput.getText().toString().trim();
+            if (p.length() < 4) {
+                toast("PIN 至少 4 位");
+                return;
+            }
+            Prefs.setPin(this, p);
+            Logs.i("已保存锁屏 PIN（" + p.length() + " 位，仅存本机）");
+            toast("已保存。勾选「到点自动解锁」并把免锁屏关掉即可");
+            render();
+        });
+        pinRow.addView(savePin);
+        Button clearPin = button("清除", v -> {
+            Prefs.setPin(this, "");
+            pinInput.setText("");
+            Logs.i("已清除本机保存的 PIN");
+            render();
+        });
+        pinRow.addView(clearPin);
+        root.addView(pinRow);
+
+        CheckBox cbAutoUnlock = new CheckBox(this);
+        cbAutoUnlock.setText("到点自动解锁（平时真锁屏，到点用无障碍输 PIN）");
+        cbAutoUnlock.setChecked(Prefs.autoUnlock(this));
+        cbAutoUnlock.setOnCheckedChangeListener((b, c) -> {
+            Prefs.setAutoUnlock(this, c);
+            if (c) {
+                if (!Prefs.hasPin(this)) {
+                    toast("请先保存锁屏 PIN");
+                }
+                // 这个模式的前提是"真锁屏"，所以顺手把免锁屏（常亮锁）关掉
+                if (NoLock.isOn(this)) {
+                    NoLock.set(this, false);
+                }
+                Logs.i("已启用：到点自动解锁（真锁屏 + 无障碍输 PIN）");
+            } else {
+                Logs.i("已关闭：到点自动解锁");
+            }
+            render();
+        });
+        root.addView(cbAutoUnlock);
+
+        root.addView(button("测试：锁屏 → 5 秒后自动解锁", v -> {
+            if (!Prefs.hasPin(this)) {
+                toast("请先保存锁屏 PIN");
+                return;
+            }
+            toast("5 秒后锁屏并用保存的 PIN 自动解锁，看日志确认");
+            KeyguardUnlock.selfTest(getApplicationContext(), 5000L);
+        }));
+
+        TextView unlockHint = new TextView(this);
+        unlockHint.setTextSize(11);
+        unlockHint.setTextColor(Color.GRAY);
+        unlockHint.setText("原理：平时保持系统真锁屏（最省电，屏幕正常熄灭）；定时到点先点亮屏幕，"
+                + "若停在「滑动解锁」就上滑，再逐位点击锁屏键盘输入本机保存的 PIN，解锁成功后开始收取，"
+                + "收取结束自动锁回去。"
+                + "\nPIN 只存在本机 SharedPreferences，manifest 已关闭 allowBackup（不会进云备份）；"
+                + "需要无障碍服务在运行（手势注入）。"
+                + "\n这条路径不需要常亮锁，也不需要伪造距离传感器（sensorservice 只接受系统进程上报）。");
+        unlockHint.setPadding(0, dp(4), 0, dp(8));
+        root.addView(unlockHint);
+
         // ---------------- 调试 ----------------
         root.addView(button("抓取控件树（调试）", v -> {
             ForestAccessibilityService s = ForestAccessibilityService.get();

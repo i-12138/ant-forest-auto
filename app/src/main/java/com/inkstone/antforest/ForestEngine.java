@@ -127,6 +127,11 @@ public class ForestEngine implements Runnable {
             if (KeepAwakeService.isRunning()) {
                 FakeScreen.dim(ctx);
             }
+            // 「真锁屏 + 到点自动解锁」模式：跑完把屏幕锁回去，恢复平时省电状态
+            if (Prefs.autoUnlock(ctx) && Prefs.hasPin(ctx)) {
+                boolean ok = NoLock.lockNow(ctx);
+                Logs.i("任务结束：已锁屏恢复省电状态（" + (ok ? "成功" : "无障碍未连接，锁屏失败") + "）");
+            }
         }
     }
 

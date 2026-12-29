@@ -82,6 +82,14 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 } catch (Throwable ignored) {
                 }
                 Logs.i("到点状态：锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap);
+
+                // 「真锁屏 + 到点自动解锁」：平时保持锁屏省电，此刻用保存的 PIN 自己解开
+                if (locked && acc && Prefs.autoUnlock(app) && Prefs.hasPin(app)) {
+                    boolean unlocked = KeyguardUnlock.unlockWithPin(app, 25_000L);
+                    Logs.i("到点自动解锁：" + (unlocked ? "成功" : "失败（将退回唤醒界面）"));
+                    locked = KeyguardUnlock.isLocked(app);
+                }
+
                 needUi = locked || !acc || !cap;
                 if (!needUi) {
                     ForestEngine.start(app);

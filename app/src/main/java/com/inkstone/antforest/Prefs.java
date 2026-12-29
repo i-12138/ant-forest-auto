@@ -133,4 +133,28 @@ public final class Prefs {
     public static void clearDimBackup(Context c) {
         sp(c).edit().remove("dim_brightness").apply();
     }
+
+    // ---------------- 到点自动解锁（真锁屏 + 无障碍输 PIN） ----------------
+
+    /** 本机保存的锁屏 PIN（用户明确同意落盘；manifest 已关 allowBackup，不会进云备份）。 */
+    public static String pin(Context c) {
+        return sp(c).getString("unlock_pin", "");
+    }
+
+    public static void setPin(Context c, String pin) {
+        sp(c).edit().putString("unlock_pin", pin == null ? "" : pin.trim()).apply();
+    }
+
+    public static boolean hasPin(Context c) {
+        String p = pin(c);
+        return p != null && p.length() >= 4;
+    }
+
+    public static boolean autoUnlock(Context c) {
+        return sp(c).getBoolean("auto_unlock", false);
+    }
+
+    public static void setAutoUnlock(Context c, boolean v) {
+        sp(c).edit().putBoolean("auto_unlock", v).apply();
+    }
 }
