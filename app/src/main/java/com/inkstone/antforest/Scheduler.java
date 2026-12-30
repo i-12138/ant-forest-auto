@@ -74,10 +74,6 @@ public final class Scheduler {
                 Logs.i("设定定时失败: " + t2);
             }
         }
-        } catch (Throwable t) {
-            Logs.i("设定定时失败，退回非精确闹钟: " + t);
-            am.set(AlarmManager.RTC_WAKEUP, at, pi);
-        }
         Prefs.setNextTrigger(c, at);
         Logs.i("下次定时：" + format(at) + "（基准 "
                 + String.format(Locale.US, "%02d:%02d", hour, minute)
