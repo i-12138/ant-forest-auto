@@ -55,11 +55,25 @@ public final class Scheduler {
         long at = cal.getTimeInMillis() + delay * 60_000L;
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
-            } else {
-                am.setExact(AlarmManager.RTC_WAKEUP, at, pi);
+            // setAlarmClock 是 Android 唯一保证"从后台拉起界面"的闹钟类型
+            // （系统时钟应用用的就是它），触发后有一段短暂豁免期允许 startActivity。
+            // 之前用 setExactAndAllowWhileIdle，EMUI 不给豁免 → 后台拉不起 Activity。
+            AlarmManager.AlarmClockInfo info =
+                    new AlarmManager.AlarmClockInfo(at, null);
+            am.setAlarmClock(info, pi);
+            Logs.i("已用 setAlarmClock 安排定时");
+        } catch (Throwable t) {
+            Logs.i("setAlarmClock 失败，退回 setExactAndAllowWhileIdle: " + t);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                } else {
+                    am.setExact(AlarmManager.RTC_WAKEUP, at, pi);
+                }
+            } catch (Throwable t2) {
+                Logs.i("设定定时失败: " + t2);
             }
+        }
         } catch (Throwable t) {
             Logs.i("设定定时失败，退回非精确闹钟: " + t);
             am.set(AlarmManager.RTC_WAKEUP, at, pi);
