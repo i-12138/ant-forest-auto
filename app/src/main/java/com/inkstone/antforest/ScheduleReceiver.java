@@ -119,7 +119,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 Logs.i("到点准备异常: " + t);
                 needUi = true;
             }
-            if (needUi && cap || needUi && !cap && ScreenCaptureService.hasSession()) {
+            if (needUi && !locked && ScreenCaptureService.hasSession()) {
                 new Handler(Looper.getMainLooper()).post(() -> launchUi(app));
             }
             pending.finish();
