@@ -105,6 +105,12 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 if (!needUi) {
                     ForestEngine.start(app);
                     Logs.i("已在广播内直接启动引擎（无需界面）");
+                } else if (!cap && !ScreenCaptureService.hasSession()) {
+                    // 会话彻底丢了（升级/进程被杀）：后台拉不起授权界面，只能发通知提醒
+                    Logs.i("录屏会话已丢失，发通知提醒人工恢复");
+                    AutoPrep.notifyUser(app, "截图授权已失效，定时收取未能执行",
+                            "录屏会话因升级或进程重启而丢失。请点开 App 点「一键自动准备」恢复一次，"
+                            + "之后定时就不需要再操作了。");
                 } else {
                     Logs.i("仍缺条件（锁屏=" + locked + " 无障碍=" + acc + " 采集=" + cap
                             + "）→ 解锁后再拉起定时唤醒界面");
@@ -113,7 +119,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 Logs.i("到点准备异常: " + t);
                 needUi = true;
             }
-            if (needUi) {
+            if (needUi && cap || needUi && !cap && ScreenCaptureService.hasSession()) {
                 new Handler(Looper.getMainLooper()).post(() -> launchUi(app));
             }
             pending.finish();

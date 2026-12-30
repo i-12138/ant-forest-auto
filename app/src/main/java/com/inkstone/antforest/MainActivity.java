@@ -317,16 +317,52 @@ public class MainActivity extends Activity implements Logs.Sink {
         }
     }
 
+    /** 用文本输入框设置时间，不用系统时钟盘（时钟盘在 adb/自动化场景下不好操作）。 */
     private void pickTime() {
-        TimePickerDialog d = new TimePickerDialog(this, (view, hour, minute) -> {
-            Prefs.setTime(this, hour, minute);
-            Logs.i(String.format(Locale.US, "定时时间设为 %02d:%02d", hour, minute));
-            if (Prefs.schedEnabled(this)) {
-                Scheduler.schedule(this);
-            }
-            render();
-        }, Prefs.hour(this), Prefs.minute(this), true);
-        d.show();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        int pad = dp(12);
+        box.setPadding(pad, pad, pad, pad);
+
+        final EditText hourInput = new EditText(this);
+        hourInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        hourInput.setHint("时");
+        hourInput.setText(String.valueOf(Prefs.hour(this)));
+        hourInput.setTextSize(16);
+        hourInput.setWidth(dp(80));
+        box.addView(hourInput);
+        TextView colon = new TextView(this);
+        colon.setText(" : ");
+        colon.setTextSize(16);
+        box.addView(colon);
+        final EditText minuteInput = new EditText(this);
+        minuteInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        minuteInput.setHint("分");
+        minuteInput.setText(String.valueOf(Prefs.minute(this)));
+        minuteInput.setTextSize(16);
+        minuteInput.setWidth(dp(80));
+        box.addView(minuteInput);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("设定每天执行时间（24 小时制）")
+                .setView(box)
+                .setPositiveButton("确定", (dlg, which) -> {
+                    int h = parseInt(hourInput.getText().toString(), Prefs.hour(this));
+                    int m = parseInt(minuteInput.getText().toString(), Prefs.minute(this));
+                    if (h < 0 || h > 23 || m < 0 || m > 59) {
+                        toast("小时 0~23，分钟 0~59");
+                        return;
+                    }
+                    Prefs.setTime(this, h, m);
+                    Logs.i(String.format(Locale.US, "定时时间设为 %02d:%02d", h, m));
+                    if (Prefs.schedEnabled(this)) {
+                        Scheduler.schedule(this);
+                    }
+                    render();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private int parseInt(String s, int def) {
