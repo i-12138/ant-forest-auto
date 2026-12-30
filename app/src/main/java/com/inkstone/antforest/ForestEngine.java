@@ -259,18 +259,20 @@ public class ForestEngine implements Runnable {
      *
      * 每轮先判断"到底卡在哪"，再对症处理：
      *  - 连森林页都不是（被带到支付宝首页/其它活动页）→ 返回一次，还不行就重新用深链打开森林；
-     *  - 在森林页但首页元素被盖住（宣传页/活动弹窗）→ 只点白名单按钮（关闭/跳过/我知道了…），
-     *    没有就按返回，再没有就点右上角「跳过」兜底坐标。
-     * 绝不点「立即体验 / 去逛逛 / 查看详情」这类会把人带走的按钮。
+     *  - 在森林页但首页元素被盖住（宣传页/活动弹窗）→ 只点白名单按钮（关闭/跳过/我知道了…）。
      *
-     * 真机教训：之前把"不在森林页"当成"被弹窗挡住"，于是在支付宝页面上点了个 Close 图标，
-     * 8 轮都没回到森林 —— 所以必须先区分这两种情况。
+     * 真机教训（2026-12-30 07:57，锁屏+支付宝已关闭实测）：
+     *  1) 把"不在森林页"当成"被弹窗挡住"，在支付宝页面上点 Close 图标把人踢出了支付宝；
+     *  2) 闹钟广播给的的后台启动豁免只有几秒，之后从后台 ctx.startActivity 拉不起支付宝
+     *     （EMUI: App targets O+, restricted），恢复循环每 10 秒空转一次。
+     * 所以：深链重开最多试 2 次；仍不成功就放弃该阶段（跳过），让任务继续，绝不无限循环。
      */
     private boolean ensureForestHome(String where) {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
+        int reopenTries = 0;
         for (int round = 1; round <= Config.popupRounds && running; round++) {
             if (isForestHome()) {
                 if (round > 1) {
@@ -279,14 +281,16 @@ public class ForestEngine implements Runnable {
                 return true;
             }
             if (!s.activePackage().contains("Alipay")) {
-                Logs.i("[" + where + "] 已跳出支付宝（" + s.activePackage() + "），先返回");
-                s.back();
-                sleep(1500);
-                if (!s.activePackage().contains("Alipay")) {
-                    Logs.i("[" + where + "] 返回后仍在别的应用，重新用深链打开森林");
-                    openForest();
-                    sleep(9000);
+                if (reopenTries >= 2) {
+                    Logs.i("[" + where + "] 深链重开 " + reopenTries + " 次都没能回到支付宝，"
+                            + "放弃该阶段（后台启动受系统限制）");
+                    return false;
                 }
+                reopenTries++;
+                Logs.i("[" + where + "] 已跳出支付宝（" + s.activePackage() + "），第 "
+                        + reopenTries + " 次尝试深链重开");
+                openForest();
+                sleep(9000);
                 continue;
             }
             if (s.closePopups()) {
@@ -307,12 +311,8 @@ public class ForestEngine implements Runnable {
         }
         boolean ok = isForestHome();
         if (!ok) {
-            Logs.i("[" + where + "] 还没回到首页，最后再重开一次森林");
-            openForest();
-            sleep(9000);
-            ok = isForestHome();
+            Logs.i("[" + where + "] 没能回到森林首页，跳过该阶段");
         }
-        Logs.i("[" + where + "] 弹窗处理结束：" + (ok ? "已回到森林首页" : "仍在宣传页，后续步骤可能受影响"));
         return ok;
     }
 
