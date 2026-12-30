@@ -64,10 +64,11 @@ public class ScheduleReceiver extends BroadcastReceiver {
         // 2) 后台做自动准备（① 可以完全后台完成；② 需要界面）
         new Thread(() -> {
             boolean needUi;
+            boolean locked = true;
+            boolean cap = false;
             try {
                 Prefs.loadIntoConfig(app);
                 boolean acc = AutoPrep.ensureAccessibility(app);
-                boolean locked = true;
                 try {
                     android.app.KeyguardManager km = (android.app.KeyguardManager)
                             app.getSystemService(Context.KEYGUARD_SERVICE);
@@ -89,7 +90,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 }
 
                 // ② 再恢复取帧：上一轮只是暂停，复用原录屏会话，不需要任何界面
-                boolean cap = ScreenCaptureService.isReady();
+                cap = ScreenCaptureService.isReady();
                 if (!cap && ScreenCaptureService.hasSession()) {
                     ScreenCaptureService.resumeCapture(app);
                     try {
