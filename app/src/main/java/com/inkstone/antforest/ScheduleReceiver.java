@@ -71,6 +71,11 @@ public class ScheduleReceiver extends BroadcastReceiver {
                     Logs.i("定时唤醒界面已在前台");
                     break;
                 }
+                if (i >= 2) {
+                    // 前两次只是"界面还在路上"，再往后还没起来就不再硬拉（避免重复解锁）
+                    Logs.i("定时唤醒界面仍未出现，停止重试");
+                    break;
+                }
                 Logs.i("定时唤醒界面尚未出现，重试拉起（第 " + (i + 1) + " 次）");
                 try {
                     app.startActivity(launch);

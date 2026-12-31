@@ -44,7 +44,7 @@ public final class Config {
     public static float drawSkinSwitchDiff = 0.10f;
 
     /** 最多处理几个皮肤，防止来回抖动。 */
-    public static int drawMaxSkins = 3;
+    public static int drawMaxSkins = 2; // 抽奖页只有两个皮肤标签（左 315/右 730），最多 2 个皮肤
 
     /** 抽奖结果弹层（"恭喜抽中"）底部 X 关闭按钮中心（基准 1080x2340，实测 540,2106）。 */
     public static int drawOverlayCloseX = 540;

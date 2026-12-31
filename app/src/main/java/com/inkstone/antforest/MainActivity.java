@@ -88,7 +88,7 @@ public class MainActivity extends Activity implements Logs.Sink {
 
         // ---------------- 功能开关 ----------------
         TextView secFn = new TextView(this);
-        secFn.setText("功能开关（三个互相独立）");
+        secFn.setText("功能开关（各自独立）");
         secFn.setTypeface(Typeface.DEFAULT_BOLD);
         secFn.setPadding(0, dp(14), 0, dp(2));
         root.addView(secFn);

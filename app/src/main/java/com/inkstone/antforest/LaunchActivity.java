@@ -20,6 +20,7 @@ import android.widget.TextView;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 定时唤醒界面 / 前台中转界面。
@@ -49,9 +50,18 @@ public class LaunchActivity extends Activity {
 
     /** 本界面当前是否可见（定时广播用它判断"界面到底起来没有"）。 */
     private static volatile boolean visible;
+    /**
+     * 同一个定时流程只允许一个实例执行。
+     * 真机实测（2026-12-31 13:51 定时复测）：锁屏时 LaunchActivity 的 onResume 会被延迟，
+     * 广播端的重试判断以为"界面没出现"，连拉了 4~5 个实例 —— 每个实例都各自输 PIN、各自打开深链。
+     * 用这个标记保证只有第一个实例走解锁/打开流程，其余实例立刻退出。
+     */
+    private static final AtomicBoolean FLOW_CLAIMED = new AtomicBoolean(false);
+    private static volatile boolean flowActive;
 
+    /** 广播端用：界面可见，或已有实例正在执行定时流程，都算"已拉起"。 */
     public static boolean isVisible() {
-        return visible;
+        return visible || flowActive;
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -124,6 +134,12 @@ public class LaunchActivity extends Activity {
             finishLater();
             return;
         }
+        if (!FLOW_CLAIMED.compareAndSet(false, true)) {
+            Logs.i("定时唤醒：已有实例在处理，本界面直接退出");
+            handler.postDelayed(this::finish, 50);
+            return;
+        }
+        flowActive = true;
         new Thread(this::runScheduleFlow, "launch-flow").start();
     }
 
@@ -222,6 +238,8 @@ public class LaunchActivity extends Activity {
     }
 
     private void finishLater() {
+        flowActive = false;
+        FLOW_CLAIMED.set(false);
         handler.postDelayed(this::finish, 200);
     }
 

@@ -1229,7 +1229,7 @@ public class ForestEngine implements Runnable {
         if (isRewardPanelOpen(s)) {
             return true;
         }
-        for (int attempt = 1; attempt <= 3 && running; attempt++) {
+        for (int attempt = 1; attempt <= 8 && running; attempt++) {
             Bitmap bmp = ScreenCaptureService.grab();
             if (bmp == null) {
                 return false;
@@ -1238,7 +1238,15 @@ public class ForestEngine implements Runnable {
             bmp.recycle();
             if (p == null) {
                 Logs.i("第" + attempt + "次没定位到「领奖励」圆钮");
-                sleep(900);
+                if (attempt == 3 || attempt == 5) {
+                    // 可能页面还在加载 / 被带回子页：先确保停在自家森林首页再重试定位
+                    if (isLoadingPage(s)) {
+                        sleep(1500);
+                    } else if (!looksLikeForestPage()) {
+                        ensureOwnForestHome("领奖励重试");
+                    }
+                }
+                sleep(1100);
                 continue;
             }
             Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
@@ -1449,6 +1457,9 @@ public class ForestEngine implements Runnable {
                     || title.contains("抽") || title.contains("浏览") || title.contains("寻宝")) {
                 continue;   // 标题就是活动/浏览类：不做
             }
+            if (isExternalHint(title)) {
+                continue;   // 标题一看就是站外 App / 会员中心（如「去淘宝签到领红包」）：连点都不点
+            }
             String base = title.isEmpty() ? l : title;
             if (rewardBlocked.contains(base)) {
                 continue;
@@ -1468,6 +1479,21 @@ public class ForestEngine implements Runnable {
             return t;
         }
         return null;
+    }
+
+    /** 标题里带这些词 = 点下去就会跳外部 App 或会员中心类活动（实测：去淘宝签到领红包 → 插屏/淘宝）。 */
+    private static boolean isExternalHint(String title) {
+        if (title == null || title.isEmpty()) {
+            return false;
+        }
+        String[] hints = {"淘宝", "天猫", "点淘", "高德", "支付宝会员", "会员中心", "饿了么",
+                "飞猪", "闲鱼", "盒马", "钉钉", "夸克", "菜鸟", "游戏", "出行", "打车", "买票"};
+        for (String h : hints) {
+            if (title.contains(h)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasCjk(String s) {
