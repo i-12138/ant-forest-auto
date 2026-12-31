@@ -57,8 +57,7 @@ public class ForestEngine implements Runnable {
         // 否则会用 Config 的默认值，表现就是"勾选不起作用"
         Prefs.loadIntoConfig(ctx);
         Logs.i("本轮开关：收好友=" + Config.collectFriends
-                + " 每日奖励=" + Config.collectRewards
-                + " 站内活动=" + Config.browseTasks
+                + " 每日奖励（仅点一下到账）=" + Config.collectRewards
                 + " 去抽奖=" + Config.drawTasks
                 + " 省电取帧=" + Config.captureOnDemand
                 + " 调试帧=" + Config.saveDebugFrames);
@@ -86,7 +85,7 @@ public class ForestEngine implements Runnable {
     private final Set<String> rewardBlocked = new HashSet<>();
     private final Set<String> rewardHandled = new HashSet<>();
     private int rewardClaimed;
-    private int rewardBrowsed;
+    private int rewardSkippedHard;
     private int rewardSkippedOutside;
 
     private ForestEngine(Context ctx) {
@@ -139,9 +138,9 @@ public class ForestEngine implements Runnable {
             if (Config.drawTasks && running) {
                 collectDrawActivity();
             }
-            // 奖励面板：② 每日奖励 / ③ 站内活动 任一要处理就打开，
-            // 全关时完全不打开面板（这也是"勾选起作用"的关键）
-            if ((Config.collectRewards || Config.browseTasks) && running) {
+            // 奖励面板：只做「点一下直接到账」的领取（跳转类活动一律不做）。
+            // 关掉「领每日奖励」时完全不打开面板。
+            if (Config.collectRewards && running) {
                 collectRewards();
             }
             Logs.i("=== 任务结束：共点能量球 " + ballTaps + " 个，用时 "
@@ -1256,33 +1255,33 @@ public class ForestEngine implements Runnable {
     }
 
     /**
-     * 奖励面板：② ③ 两个开关互不影响。
-     *   ② 每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
-     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内；停留够时间后返回
+     * 奖励面板（② 每日奖励）：只做「点一下直接到账」的领取。
      *
-     * 业务规则：
-     *  - 点击后轮询前台包名（最长 3 秒）判断是否跳到外部 App（淘宝/闲鱼等）：
-     *    一旦跳出立即返回支付宝、重开面板，并把该活动标题记入「站外名单」——本次与后续运行都直接跳过；
-     *  - 行标题 + 按钮文案作为去重键，面板重开/滚动后也不会重复点同一项；
-     *  - 站内活动按文案里写的「浏览 N 秒」停留（没写就按 16 秒），期间若被跳转同样按站外处理。
+     * 用户要求（2026-12-31）：
+     *  - 面板里很多奖励点一下「立即领取」就到账，不用跳转过去 —— 只做这种；
+     *  - 需要跳转页面 / 跳转外部 App 的活动一律不参与（以前是点进去停留再返回，容易跳出支付宝、风险大）；
+     *  - 活动列表的相对位置每天都会变，认不准、不好做的就不做（直接跳过，不硬试）。
+     *
+     * 每次点完一个「立即领取」后的观察窗口（1.6 秒轮询是否跳出支付宝 + 再等 0.6 秒看页面）：
+     *  - 前台包名变成非支付宝 → 跳到外部 App：立刻回支付宝，记入「不做的活动」名单（持久化）；
+     *  - 画面整体变暗 → 弹出活动插屏（如「森林寻宝 赶紧点击抽奖吧」）：点底部 X 关掉，记入「不做的活动」；
+     *  - 奖励面板不在前台（被带到别的页面）→ 顶栏返回箭头退回面板，记入「不做的活动」；
+     *  - 以上都没有 → 确实点一下就到的领取，计为成功。
      */
     private void collectRewards() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return;
         }
-        final boolean daily = Config.collectRewards;
-        final boolean activity = Config.browseTasks;
-        Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
-                + "，支付宝内活动=" + (activity ? "做" : "不做"));
+        Logs.i("[奖励] 本次范围：只做「点一下直接到账」的领取；需要跳转页面/外部 App 的活动一律不做");
         rewardClaimed = 0;
-        rewardBrowsed = 0;
+        rewardSkippedHard = 0;
         rewardSkippedOutside = 0;
         rewardHandled.clear();
         rewardBlocked.clear();
         rewardBlocked.addAll(Prefs.externalTasks(ctx));
         if (!rewardBlocked.isEmpty()) {
-            Logs.i("[奖励] 已记住的站外任务：" + rewardBlocked);
+            Logs.i("[奖励] 已记住不做的活动：" + rewardBlocked);
         }
 
         if (!ensureOwnForestHome("领奖励前")) {
@@ -1305,7 +1304,7 @@ public class ForestEngine implements Runnable {
                 continue;   // 插屏只会盖在面板上（画布层），关掉后面板还在，重新挑任务
             }
             if (!isRewardPanelOpen(s)) {
-                // 面板被关掉了 / 上一步点进了子页面 / 被带回了森林首页：统一恢复回奖励面板再挑任务
+                // 面板被关掉了 / 被带到了别的页面：统一恢复回奖励面板再挑任务
                 if (!recoverToRewardPanel(s, "循环检查")) {
                     Logs.i("[奖励] 回不到奖励面板，结束奖励环节");
                     break;
@@ -1313,11 +1312,11 @@ public class ForestEngine implements Runnable {
                 scrolls = 0;
                 continue;
             }
-            RewardTask t = pickRewardTask(s, daily, activity);
+            RewardTask t = pickRewardTask(s);
             if (t == null) {
                 if (scrolls < 4) {
                     scrolls++;
-                    Logs.i("[奖励] 当前屏没有可做的了，上滑第 " + scrolls + " 屏继续找");
+                    Logs.i("[奖励] 当前屏没有「点一下就到账」的了，上滑第 " + scrolls + " 屏继续找");
                     s.swipe(540, 1900, 540, 1050, 420);
                     sleep(1500);
                     continue;
@@ -1326,12 +1325,12 @@ public class ForestEngine implements Runnable {
                 break;
             }
             rewardHandled.add(t.key);
-            Logs.i("[奖励] 点（" + kindName(t.kind) + "）："
-                    + (t.title.isEmpty() ? "" : t.title + " / ") + t.label
+            Logs.i("[奖励] 点（立即领取）：" + (t.title.isEmpty() ? "" : t.title + " / ") + t.label
                     + " @" + t.cx + "," + t.cy);
             s.tap(t.cx, t.cy);
 
-            String left = waitLeavingAlipay(s, 5000);
+            // 观察窗口 1：是否跳出支付宝（跳外部 App 的活动不参与）
+            String left = waitLeavingAlipay(s, 1600);
             if (!left.isEmpty()) {
                 if (!onExternalRewardTask(s, t, left)) {
                     return;
@@ -1339,112 +1338,35 @@ public class ForestEngine implements Runnable {
                 scrolls = 0;
                 continue;
             }
-
-            if (t.kind == KIND_CLAIM) {
-                rewardClaimed++;
-                sleep(900);
-                // 有些「立即领取」其实会弹活动插屏（画布蒙层）或把人带到别的页面：
-                //  - 插屏：下一轮开头 dark 检测统一关掉（这里不点任何东西，避免误触面板 X）；
-                //  - 小确认框：只点白名单里的安全文案。
-                if (!isDarkFrame() && isRewardPanelOpen(s)) {
-                    s.dismissPopups();
-                }
-                // 领取类一般留在面板（按钮变「已领取」）；被带离面板由下一轮开头的面板检查恢复
-                if (!isRewardPanelOpen(s) && !isDarkFrame()) {
-                    if (!recoverToRewardPanel(s, "领取后")) {
-                        Logs.i("[奖励] 领取后回不到奖励面板，结束奖励环节");
-                        break;
-                    }
-                    scrolls = 0;
-                }
+            sleep(600);
+            // 观察窗口 2：弹出活动插屏（画布蒙层）→ 不是直接到账，关掉并记下来不做
+            if (isDarkFrame()) {
+                markHardTask(t, "弹出了活动插屏");
+                dismissInterstitial(s);
+                scrolls = 0;
                 continue;
             }
-
-            // ③ 站内活动：停留浏览（期间若被跳转到外部 App 同样处理）
-            Logs.i("[奖励] 站内活动停留 " + (t.dwellMs / 1000) + "s");
-            long end = System.currentTimeMillis() + t.dwellMs;
-            boolean jumped = false;
-            String lastPkg = "";
-            while (System.currentTimeMillis() < end && running) {
-                sleep(400);
-                String p = s.activePackage();
-                if (!p.equals(lastPkg)) {
-                    lastPkg = p;
-                    if (!p.isEmpty()) {
-                        Logs.i("[奖励] 停留期间前台：" + p);
-                    }
-                }
-                if (!p.isEmpty() && !inAlipayPkg(p)) {
-                    jumped = true;
-                    left = p;
+            // 观察窗口 3：被带到别的页面 → 不是直接到账，退回面板并记下来不做
+            if (!isRewardPanelOpen(s)) {
+                markHardTask(t, "跳转到了别的页面");
+                if (!recoverToRewardPanel(s, "跳转返回")) {
+                    Logs.i("[奖励] 回不到奖励面板，结束奖励环节");
                     break;
-                }
-            }
-            if (jumped) {
-                if (!onExternalRewardTask(s, t, left)) {
-                    return;
                 }
                 scrolls = 0;
                 continue;
             }
-            rewardBrowsed++;
-            // 返回奖励面板 / 森林首页。
-            // 真机结论（2026-12-31）：在支付宝里绝不能按系统返回 —— 任务页 / 会员中心返回一层后
-            // 再按就可能退出整个蚂蚁森林（甚至退回我们自己的 App / 桌面，后台又拉不回来）。
-            // 只用小程序顶栏的返回箭头退一层，每退一层重新判断页面；已在自家森林根页面就停手。
-            boolean backOk = false;
-            for (int b = 0; b < 4 && running; b++) {
-                if (isRewardPanelOpen(s)) {
-                    backOk = true;
-                    break;
-                }
-                if (!inAlipayPkg(s.activePackage())) {
-                    break;   // 跑到了外部 App，交给 ensureOwnForestHome 里的返回到支付宝逻辑
-                }
-                if (atOwnForestRoot(s)) {
-                    backOk = true;   // 面板被关掉了但人已在森林首页，稍后重开面板即可
-                    break;
-                }
-                if (isFindEnergySummary(s)) {
-                    s.tapBackArrow();
-                    sleep(2000);
-                    continue;
-                }
-                if (s.closePopups()) {
-                    sleep(1200);
-                    continue;
-                }
-                if (s.tapBackArrow()) {
-                    sleep(2200);
-                    continue;
-                }
-                sleep(900);
-            }
-            if (!backOk) {
-                if (!ensureOwnForestHome("活动返回后")) {
-                    Logs.i("[奖励] 活动返回后回不到自己的森林，结束奖励环节");
-                    break;
-                }
-            }
-            if (!isRewardPanelOpen(s)) {
-                if (!ensureOwnForestHome("活动返回后")) {
-                    Logs.i("[奖励] 回不到自己的森林首页，结束奖励环节");
-                    break;
-                }
-                if (!openRewardPanel(s)) {
-                    Logs.i("[奖励] 返回后打不开奖励面板，结束奖励环节");
-                    break;
-                }
-            }
-            scrolls = 0;
+            // 仍在面板：确实是点一下就到账的领取（按钮会变「已领取」或该行消失）；顺手点掉白名单小确认框
+            rewardClaimed++;
+            s.dismissPopups();
         }
         int vitalityAfter = s.readNumberBelow("活力值");
         String delta = (vitalityBefore >= 0 && vitalityAfter >= 0)
                 ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
                     + "（+" + (vitalityAfter - vitalityBefore) + "）")
                 : "";
-        Logs.i("[奖励] 每日奖励 " + rewardClaimed + " 次，站内活动 " + rewardBrowsed
-                + " 条，站外跳过 " + rewardSkippedOutside + " 条" + delta);
+        Logs.i("[奖励] 领取成功 " + rewardClaimed + " 次，跳过（插屏/跳转） " + rewardSkippedHard
+                + " 条，跳出外部 App " + rewardSkippedOutside + " 条" + delta);
 
         // 关掉奖励面板（点面板右上角 X，desc=关闭奖励弹窗）。不按系统返回：在首页根页面按返回会退出蚂蚁森林。
         if (isRewardPanelOpen(s)) {
@@ -1459,14 +1381,32 @@ public class ForestEngine implements Runnable {
         }
     }
 
+    /** 记下「不好做」的活动：本次直接跳过，并持久化到「不做的活动」名单（以后运行也不再点）。 */
+    private void markHardTask(RewardTask t, String why) {
+        String name = t.title.isEmpty() ? t.label : t.title;
+        rewardSkippedHard++;
+        if (!t.title.isEmpty()) {
+            rewardBlocked.add(t.title);
+        }
+        Logs.i("[奖励] 「" + name + "」" + why + " → 不是点一下就到账，跳过（以后也不再做）");
+        try {
+            Prefs.addExternalTask(ctx, name);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
-     * 从当前屏找下一个可做的奖励项（跳过已处理 / 已拉黑 / 已领取 / 关闭的类别）。
+     * 从当前屏找下一个「点一下直接到账」的领取按钮（跳过已处理 / 已拉黑 / 已领取 / 需要跳转的）。
      *
-     * 只认奖励面板右侧那一列动作药丸按钮（x 中心在 820~960、宽度 ≤ 320）：
-     * 面板盖在森林首页上时，首页的节点（如 View All / 去参与）和面板整行卡片节点都还在控件树里，
-     * 不过滤的话会点到被盖住的首页元素或行卡片中心。
+     * 只认奖励面板右侧那一列动作药丸按钮（x 中心在 70%~95% 屏宽、宽度 ≤ 30% 屏宽、高度 ≤ 200px）：
+     * 面板盖在森林首页上时，首页的节点（View All 等）和面板整行卡片节点都还在控件树里，
+     * 不过滤会点到被盖住的元素或行卡片中心。
+     *
+     * 只要按钮文案是「领取 / 去领取 / 立即领取」；「去看看 / 逛一逛 / 去逛逛 / 去参与 / 去完成」
+     * 这类要跳转的活动一律不选（连点都不点）。行标题里带「逛 / 看 / 参与 / 抽 / 浏览 / 寻宝」的也不要 ——
+     * 真机上行「逛一逛神奇物种」的按钮就写着「立即领取」，点了会弹插屏/跳页面。
      */
-    private RewardTask pickRewardTask(ForestAccessibilityService s, boolean daily, boolean activity) {
+    private RewardTask pickRewardTask(ForestAccessibilityService s) {
         int screenW = 1080;
         try {
             DisplayMetrics dm = new DisplayMetrics();
@@ -1478,10 +1418,13 @@ public class ForestEngine implements Runnable {
         }
         int pillLeft = (int) (screenW * 0.70);
         int pillRight = (int) (screenW * 0.95);
-        List<AccessibilityNodeInfo> nodes = s.findClickable("领取", "去看看", "逛一逛", "去参与", "去逛逛");
+        List<AccessibilityNodeInfo> nodes = s.findClickable("领取");
         for (AccessibilityNodeInfo n : nodes) {
             String l = ForestAccessibilityService.label(n);
             if (l.isEmpty() || l.length() > 12) {
+                continue;
+            }
+            if (!isDirectClaim(l)) {
                 continue;
             }
             if (l.contains("已领取") || l.contains("已参与") || l.contains("已完成")
@@ -1496,17 +1439,13 @@ public class ForestEngine implements Runnable {
             if (r.width() <= 0 || r.height() <= 0 || r.height() > 200) {
                 continue;
             }
-            // 只要右侧药丸按钮
             if (r.centerX() < pillLeft || r.centerX() > pillRight || r.width() > screenW * 0.30) {
                 continue;
             }
             String title = rowTitle(s, r);
-            int kind = classify(l, title);
-            if (kind == KIND_CLAIM && !daily) {
-                continue;   // 关掉「每日奖励」：领取类一律不动
-            }
-            if (kind == KIND_BROWSE && !activity) {
-                continue;   // 关掉「站内活动」：浏览类一律不动
+            if (title.contains("逛") || title.contains("看") || title.contains("参与")
+                    || title.contains("抽") || title.contains("浏览") || title.contains("寻宝")) {
+                continue;   // 标题就是活动/浏览类：不做
             }
             String base = title.isEmpty() ? l : title;
             if (rewardBlocked.contains(base)) {
@@ -1519,11 +1458,11 @@ public class ForestEngine implements Runnable {
             RewardTask t = new RewardTask();
             t.title = title;
             t.label = l;
-            t.kind = kind;
+            t.kind = KIND_CLAIM;
             t.cx = r.centerX();
             t.cy = r.centerY();
             t.key = key;
-            t.dwellMs = kind == KIND_BROWSE ? rowDwellMs(s, r, l) : 0;
+            t.dwellMs = 0;
             return t;
         }
         return null;

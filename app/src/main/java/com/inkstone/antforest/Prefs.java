@@ -89,7 +89,7 @@ public final class Prefs {
     }
 
     public static boolean browseTasks(Context c) {
-        return sp(c).getBoolean("browse_tasks", true);
+        return sp(c).getBoolean("browse_tasks", false);
     }
 
     public static void setBrowseTasks(Context c, boolean v) {

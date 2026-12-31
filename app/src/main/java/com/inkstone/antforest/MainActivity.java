@@ -86,7 +86,7 @@ public class MainActivity extends Activity implements Logs.Sink {
             finishAffinity();
         }));
 
-        // ---------------- 三个功能开关 ----------------
+        // ---------------- 功能开关 ----------------
         TextView secFn = new TextView(this);
         secFn.setText("功能开关（三个互相独立）");
         secFn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -114,17 +114,6 @@ public class MainActivity extends Activity implements Logs.Sink {
         });
         root.addView(cbRewards);
 
-        CheckBox cbTasks = new CheckBox(this);
-        cbTasks.setText("③ 做支付宝内活动");
-        cbTasks.setChecked(Config.browseTasks);
-        cbTasks.setOnCheckedChangeListener((b, c) -> {
-            Config.browseTasks = c;
-            Prefs.setBrowseTasks(this, c);
-            Logs.i(c ? "已开启：做支付宝内活动（去看看/逛一逛/去参与；不含抽奖，跳出支付宝自动跳过并拉黑）"
-                     : "已关闭：不点任何浏览类活动项");
-        });
-        root.addView(cbTasks);
-
         CheckBox cbDraw = new CheckBox(this);
         cbDraw.setText("④ 去抽奖（森林首页右上角「1t」抽奖页）");
         cbDraw.setChecked(Config.drawTasks);
@@ -140,11 +129,12 @@ public class MainActivity extends Activity implements Logs.Sink {
         fnHint.setTextSize(11);
         fnHint.setTextColor(Color.GRAY);
         fnHint.setText("界限说明："
-                + "\n• ② 只处理「领取」这类点了就直接到账、不离开面板的按钮；"
-                + "\n• ③ 只处理「去看看 / 逛一逛 / 去参与」这类浏览型活动，跳出支付宝立即返回并跳过；"
+                + "\n• ② 只做「点一下就直接到账」的领取（立即领取/领取）；"
+                + "\n• 需要跳转页面、弹活动插屏、跳外部 App 的活动一律不做（去看看/逛一逛/去参与 连点都不点），"
+                + "并记入「不做的活动」名单，以后也跳过；"
                 + "\n• ④ 走独立的抽奖页：森林首页右上角「1t」挂件（红色角标是剩余次数）→ 页内大黄按钮连抽，"
                 + "「还有 N 次机会」读到 0 或次数不再减少就返回森林；"
-                + "\n• ②③ 全关 → 不打开奖励面板；④ 关 → 完全不进抽奖页，两者互不影响。");
+                + "\n• ② 关 → 不打开奖励面板；④ 关 → 完全不进抽奖页，两者互不影响。");
         fnHint.setPadding(0, dp(2), 0, dp(6));
         root.addView(fnHint);
 
@@ -450,7 +440,6 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + " ｜ 任务：" + (ForestEngine.isRunning() ? "运行中" : "空闲")
                 + "\n开关：好友=" + onOff(Config.collectFriends)
                 + " 每日奖励=" + onOff(Config.collectRewards)
-                + " 站内活动=" + onOff(Config.browseTasks)
                 + " 省电=" + onOff(Config.captureOnDemand));
 
         String base = String.format(Locale.US, "%02d:%02d", Prefs.hour(this), Prefs.minute(this));

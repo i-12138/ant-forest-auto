@@ -76,8 +76,12 @@ public final class Config {
     /** ② 领每日奖励：奖励面板里直接「领取」的到账奖励（不跳转）。 */
     public static boolean collectRewards = true;
 
-    /** ③ 做支付宝内活动：去看看/逛一逛/去参与（站外自动跳过；不含抽奖）。 */
-    public static boolean browseTasks = true;
+    /**
+     * ③ 做支付宝内活动（去看看/逛一逛/去参与）：已停用（默认 false）。
+     * 用户要求（2026-12-31）：只做「点一下就领取」的奖励，需要跳转页面 / 跳外部 App 的活动一律不参与；
+     * 代码里 collectRewards() 也不再处理任何浏览/跳转类活动。仅保留字段兼容旧配置。
+     */
+    public static boolean browseTasks = false;
 
     /** ④ 去抽奖：专门进「去抽奖」活动页，两个皮肤各自签到 + 抽完。 */
     public static boolean drawTasks = true;
