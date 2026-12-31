@@ -243,6 +243,45 @@ public class ForestAccessibilityService extends AccessibilityService {
         return p.contains("Alipay");
     }
 
+    /** 当前界面文本/描述里是否出现关键字（H5 页面渲染出来的文字可以直接判断页面状态）。 */
+    public boolean hasText(String kw) {
+        for (AccessibilityNodeInfo n : textNodes()) {
+            if (label(n).contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 点支付宝小程序顶栏左上角的「返回」箭头（content-desc = Back）。
+     * 只在小程序内部页面里点：不会退出支付宝；好友页 / 结算页点它都是往回退一层。
+     * 注意：在蚂蚁森林首页（根页面）点它会退出整个蚂蚁森林回到支付宝首页，所以调用方要自己判断。
+     */
+    public boolean tapBackArrow() {
+        int h = screenHeight();
+        for (AccessibilityNodeInfo n : textNodes()) {
+            CharSequence d = n.getContentDescription();
+            if (d == null) {
+                continue;
+            }
+            String s = d.toString().trim();
+            if (!s.equalsIgnoreCase("Back") && !s.equals("返回")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0 || r.centerY() > h * 0.15 || r.centerX() > h * 0.15) {
+                continue;
+            }
+            if (tap(r.centerX(), r.centerY())) {
+                Logs.i("[返回箭头] 点小程序返回 @" + r.centerX() + "," + r.centerY());
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 返回包含 "Ant Forest" 的标题文本，找不到返回 null。 */
     public String forestTitle() {
         for (AccessibilityNodeInfo n : textNodes()) {

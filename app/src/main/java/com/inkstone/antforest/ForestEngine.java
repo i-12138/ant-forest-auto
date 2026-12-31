@@ -238,6 +238,9 @@ public class ForestEngine implements Runnable {
         if (t != null && t.contains("Ant Forest")) {
             return true;
         }
+        if (isFindEnergySummary(s)) {
+            return true;   // 找能量结算页（「找能量共获得 xxg」+ 返回森林首页）
+        }
         Bitmap bmp = ScreenCaptureService.grab();
         if (bmp == null) {
             return false;
@@ -315,6 +318,20 @@ public class ForestEngine implements Runnable {
         return openForest() && waitForestVisible(2000);
     }
 
+    /**
+     * 「找能量」结算页（真机 2026-12-31）：好友能量全收完后点「找能量」，不再有下一位好友，
+     * 而是弹出「找能量共获得 N g」的结算页（含任务列表 + 底部「返回森林首页」）。
+     * 这就是好友收取的正常终点；顶栏返回箭头按两下（结算页 → 最后一位好友页 → 自家首页）即可回去。
+     */
+    private boolean isFindEnergySummary(ForestAccessibilityService s) {
+        return s != null && inAlipayPkg(s.activePackage()) && s.hasText("找能量共获得");
+    }
+
+    /** 蚂蚁森林「稍等片刻…」加载页（绿色全屏）。 */
+    private boolean isLoadingPage(ForestAccessibilityService s) {
+        return s != null && s.hasText("稍等片刻");
+    }
+
     // ------------------------------------------------------------ 页面状态
 
     /**
@@ -345,7 +362,9 @@ public class ForestEngine implements Runnable {
      * 规则：
      *  - 不在支付宝：先按返回（通常能退回支付宝）；退不回再回桌面走深链；
      *  - 在支付宝但不在蚂蚁森林：深链重开（最多 2 次）；
-     *  - 在蚂蚁森林但首页元素被盖住：只用安全白名单关弹窗，关不掉按返回；绝不盲点右上角。
+     *  - 在蚂蚁森林的其它页（好友森林 / 找能量结算页）：点小程序顶栏返回箭头（仍在支付宝内）；
+     *  - 首页元素被盖住：只用安全白名单关弹窗、等画面稳定，反复不行就深链重开；
+     *    绝不按系统返回（在蚂蚁森林根页面按返回会退出整个蚂蚁森林，甚至退回桌面）。
      */
     private boolean ensureForestHome(String where) {
         ForestAccessibilityService s = svc();
@@ -353,7 +372,8 @@ public class ForestEngine implements Runnable {
             return false;
         }
         int reopenTries = 0;
-        for (int round = 1; round <= Config.popupRounds && running; round++) {
+        int stuck = 0;
+        for (int round = 1; round <= 10 && running; round++) {
             if (isForestHome()) {
                 if (round > 1) {
                     Logs.i("[" + where + "] 第 " + (round - 1) + " 轮后回到森林首页");
@@ -361,11 +381,11 @@ public class ForestEngine implements Runnable {
                 return true;
             }
             String pkg = s.activePackage();
+            if (pkg.isEmpty()) {
+                sleep(400);
+                continue;
+            }
             if (!inAlipayPkg(pkg)) {
-                if (pkg.isEmpty()) {
-                    sleep(400);
-                    continue;
-                }
                 Logs.i("[" + where + "] 当前不在支付宝（" + pkg + "），先按返回");
                 s.back();
                 sleep(1200);
@@ -377,12 +397,20 @@ public class ForestEngine implements Runnable {
                     return false;
                 }
                 reopenTries++;
+                Logs.i("[" + where + "] 从 " + pkg + " 回到桌面，深链重开蚂蚁森林 " + reopenTries + "/2");
                 s.home();
                 sleep(600);
                 openForest();
                 continue;
             }
             // 仍在支付宝里
+            if (isFindEnergySummary(s)) {
+                Logs.i("[" + where + "] 当前是「找能量」结算页，点返回箭头回到好友页");
+                if (s.tapBackArrow()) {
+                    sleep(1800);
+                    continue;
+                }
+            }
             if (s.closePopups()) {
                 sleep(1200);
                 continue;
@@ -396,9 +424,25 @@ public class ForestEngine implements Runnable {
                 openForest();
                 continue;
             }
-            Logs.i("[" + where + "] 首页元素被挡住，按返回尝试关闭弹层");
-            s.back();
-            sleep(1500);
+            // 在蚂蚁森林页，但认不出首页元素：可能在加载/被弹层挡住，先等再判断
+            if (isLoadingPage(s)) {
+                sleep(800);
+                continue;
+            }
+            stuck++;
+            if (stuck >= 3) {
+                if (reopenTries >= 2) {
+                    Logs.i("[" + where + "] 首页元素始终被挡住，放弃该阶段");
+                    return false;
+                }
+                reopenTries++;
+                stuck = 0;
+                Logs.i("[" + where + "] 首页元素被挡住，深链重开蚂蚁森林 " + reopenTries + "/2");
+                openForest();
+                continue;
+            }
+            Logs.i("[" + where + "] 在蚂蚁森林但识别不到首页元素，等画面稳定再判断（" + stuck + "/3）");
+            sleep(1000);
         }
         boolean ok = isForestHome();
         if (!ok) {
@@ -407,32 +451,42 @@ public class ForestEngine implements Runnable {
         return ok;
     }
 
-    /** 确认仍在蚂蚁森林页面（容忍无障碍树抖动：标题读不到时用画面证据判断）。 */
+    /** 确认仍在蚂蚁森林页面（容忍无障碍树抖动/加载页：标题读不到时用画面证据判断）。 */
     private boolean ensureForestPage(String where) {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
-        for (int i = 0; i < 3 && running; i++) {
+        for (int i = 0; i < 10 && running; i++) {
             String pkg = s.activePackage();
+            if (pkg.isEmpty()) {
+                sleep(400);
+                continue;
+            }
             if (!inAlipayPkg(pkg)) {
-                if (pkg.isEmpty()) {
-                    sleep(400);
-                    continue;
-                }
                 Logs.i("[" + where + "] 已跳出支付宝（" + pkg + "），按返回");
                 s.back();
                 sleep(1200);
                 continue;
+            }
+            if (isLoadingPage(s)) {
+                sleep(700);
+                continue;
+            }
+            if (isFindEnergySummary(s)) {
+                return true;
             }
             String t = s.forestTitle();
             if (t != null) {
                 if (t.contains("Ant Forest")) {
                     return true;
                 }
-                Logs.i("[" + where + "] 标题不是蚂蚁森林（" + t + "），返回");
-                s.back();
-                sleep(1500);
+                Logs.i("[" + where + "] 标题不是蚂蚁森林（" + t + "），点小程序返回箭头");
+                if (s.tapBackArrow()) {
+                    sleep(1500);
+                    continue;
+                }
+                sleep(600);
                 continue;
             }
             // 标题读不到（无障碍抖动）：看画面有没有森林元素，有就按仍在森林处理
@@ -473,6 +527,12 @@ public class ForestEngine implements Runnable {
 
     /**
      * 回到「自己的森林首页」（或已打开的奖励面板）。抽奖 / 领奖励前调用。
+     *
+     * 只走三条安全路：
+     *  1) 好友森林 / 找能量结算页 → 点小程序顶栏返回箭头（仍在支付宝/蚂蚁森林内）；
+     *  2) 自家首页但元素认不出来 → 关弹窗 + 等画面稳定，反复不行就深链重开；
+     *  3) 其它不知名页面 → 深链重开（最多 2 次），最后放弃。
+     * 绝不在支付宝/蚂蚁森林里按系统返回 —— 那会退出整个蚂蚁森林，甚至退到桌面。
      */
     private boolean ensureOwnForestHome(String where) {
         ForestAccessibilityService s = svc();
@@ -480,13 +540,14 @@ public class ForestEngine implements Runnable {
             return false;
         }
         int reopenTries = 0;
-        for (int round = 1; round <= 5 && running; round++) {
+        int stuck = 0;
+        for (int round = 1; round <= 10 && running; round++) {
             String pkg = s.activePackage();
+            if (pkg.isEmpty()) {
+                sleep(400);
+                continue;
+            }
             if (!inAlipayPkg(pkg)) {
-                if (pkg.isEmpty()) {
-                    sleep(400);
-                    continue;
-                }
                 Logs.i("[" + where + "] 不在支付宝（" + pkg + "），按返回尝试回到支付宝");
                 s.back();
                 sleep(1200);
@@ -503,6 +564,13 @@ public class ForestEngine implements Runnable {
                 openForest();
                 continue;
             }
+            if (isFindEnergySummary(s)) {
+                Logs.i("[" + where + "] 当前是「找能量」结算页，点返回箭头回到好友页");
+                if (s.tapBackArrow()) {
+                    sleep(1800);
+                    continue;
+                }
+            }
             if (isOwnForestHome()) {
                 return true;
             }
@@ -510,28 +578,51 @@ public class ForestEngine implements Runnable {
                 return true;
             }
             String t = s.forestTitle();
-            if (t != null) {
-                if (t.contains("'s Ant Forest")) {
-                    Logs.i("[" + where + "] 当前在好友森林，返回自己的森林");
-                    s.back();
-                    sleep(1600);
+            if (t != null && t.contains("'s Ant Forest")) {
+                Logs.i("[" + where + "] 当前在好友森林，点小程序返回箭头回自己的森林");
+                if (s.tapBackArrow()) {
+                    sleep(1800);
                     continue;
                 }
-                if (t.contains("Ant Forest")) {
-                    // 蚂蚁森林里的其它页面（活动页/森林寻宝等）：先尝试安全关闭，再返回
-                    if (s.closePopups()) {
-                        sleep(1000);
-                        continue;
+                if (reopenTries < 2) {
+                    reopenTries++;
+                    openForest();
+                    sleep(800);
+                    continue;
+                }
+                Logs.i("[" + where + "] 无法离开好友森林，放弃");
+                return false;
+            }
+            if (t != null && t.contains("Ant Forest")) {
+                // 标题是自家森林（或标题相同的页面），但画面没认出首页元素
+                if (isLoadingPage(s)) {
+                    sleep(800);
+                    continue;
+                }
+                if (s.closePopups()) {
+                    sleep(1200);
+                    continue;
+                }
+                stuck++;
+                if (stuck >= 3) {
+                    if (reopenTries >= 2) {
+                        Logs.i("[" + where + "] 识别不到自己的森林首页，放弃");
+                        return false;
                     }
-                    Logs.i("[" + where + "] 在蚂蚁森林的其它页面（" + t + "），按返回");
-                    s.back();
-                    sleep(1500);
+                    reopenTries++;
+                    stuck = 0;
+                    Logs.i("[" + where + "] 标题是自家森林但识别不到首页元素，深链重开 " + reopenTries + "/2");
+                    openForest();
                     continue;
                 }
-            } else if (looksLikeFriendForest()) {
-                Logs.i("[" + where + "] 画面显示在好友森林，返回");
-                s.back();
-                sleep(1500);
+                Logs.i("[" + where + "] 标题是自家森林但识别不到首页元素，等画面稳定（" + stuck + "/3）");
+                sleep(1000);
+                continue;
+            }
+            // 其它页面（标题未知 / 蚂蚁森林里的其它页）
+            if (looksLikeFriendForest() && s.tapBackArrow()) {
+                Logs.i("[" + where + "] 画面是好友森林，点小程序返回箭头");
+                sleep(1800);
                 continue;
             }
             if (s.closePopups()) {
@@ -540,13 +631,13 @@ public class ForestEngine implements Runnable {
             }
             if (reopenTries < 2) {
                 reopenTries++;
-                Logs.i("[" + where + "] 不在自己的森林（标题=" + t + "），深链重开");
+                Logs.i("[" + where + "] 不在自己的森林（标题=" + t + "），深链重开 " + reopenTries + "/2");
                 openForest();
-                sleep(1200);
+                sleep(800);
                 continue;
             }
-            s.back();
-            sleep(1500);
+            Logs.i("[" + where + "] 不在自己的森林且重开无效，放弃");
+            return false;
         }
         boolean ok = isOwnForestHome() || isRewardPanelOpen(s);
         if (!ok) {
@@ -714,6 +805,8 @@ public class ForestEngine implements Runnable {
     private static final int FE_NOT_FOUND = 0;
     private static final int FE_SWITCHED = 1;
     private static final int FE_NO_SWITCH = 2;
+    /** 点「找能量」后出现「找能量共获得」结算页 —— 好友能量已经全部收完（正常终点）。 */
+    private static final int FE_SUMMARY = 3;
 
     /**
      * 好友能量：完全按"按钮状态 + 页面是否切换"驱动，不再靠固定的好友数/固定点击次数。
@@ -736,6 +829,11 @@ public class ForestEngine implements Runnable {
         int r0 = clickFindEnergy("好友·进入");
         if (r0 == FE_NOT_FOUND) {
             Logs.i("[好友] 点不到「找能量」，跳过好友收取");
+            return;
+        }
+        if (r0 == FE_SUMMARY) {
+            Logs.i("[好友] 点「找能量」直接出现「找能量共获得」结算页 → 好友能量已收完");
+            ensureOwnForestHome("好友结束");
             return;
         }
         if (r0 == FE_NO_SWITCH && findOneKey() == null) {
@@ -765,6 +863,10 @@ public class ForestEngine implements Runnable {
             int res = clickFindEnergy("好友" + friends);
             if (res == FE_NOT_FOUND) {
                 Logs.i("[好友] 「找能量」不可用，结束好友收取");
+                break;
+            }
+            if (res == FE_SUMMARY) {
+                Logs.i("[好友] 出现「找能量共获得」结算页 → 好友能量已收完，停止好友收取");
                 break;
             }
             if (res == FE_NO_SWITCH) {
@@ -839,6 +941,9 @@ public class ForestEngine implements Runnable {
             Logs.i("[" + where + "] 不在森林页，放弃点「找能量」");
             return FE_NOT_FOUND;
         }
+        if (isFindEnergySummary(s)) {
+            return FE_SUMMARY;
+        }
         int[] beforeSig = grabSig();
         int tries = Math.max(1, Config.findEnergyTries);
         for (int attempt = 1; attempt <= tries && running; attempt++) {
@@ -855,8 +960,8 @@ public class ForestEngine implements Runnable {
                 Logs.i("「找能量」手势下发失败");
                 continue;
             }
-            // 等页面切换：出现好友标题 / 出现「一键收」/ 画面明显变化（连续两帧）
-            long end = System.currentTimeMillis() + 7000;
+            // 等页面切换：出现好友标题 / 出现「一键收」/ 画面明显变化（连续两帧）/ 出现「找能量共获得」结算页
+            long end = System.currentTimeMillis() + 8000;
             int changed = 0;
             while (System.currentTimeMillis() < end && running) {
                 sleep(450);
@@ -864,6 +969,14 @@ public class ForestEngine implements Runnable {
                 if (!pkg.isEmpty() && !inAlipayPkg(pkg)) {
                     Logs.i("[" + where + "] 点「找能量」后跳出了支付宝（" + pkg + "）");
                     break;
+                }
+                if (isFindEnergySummary(s)) {
+                    Logs.i("[" + where + "] 出现「找能量共获得」结算页（好友能量收完）");
+                    return FE_SUMMARY;
+                }
+                if (isLoadingPage(s)) {
+                    changed = 0;   // 「稍等片刻…」绿屏加载页：等它加载完再判断
+                    continue;
                 }
                 if (findOneKey() != null || s.isFriendForest()) {
                     Logs.i("[" + where + "] 已进入好友森林：" + s.forestTitle());
@@ -1337,7 +1450,7 @@ public class ForestEngine implements Runnable {
         return inAlipay() || waitInAlipay(8000);
     }
 
-    /** 回不到奖励面板时的恢复路径。 */
+    /** 回不到奖励面板时的恢复路径（在支付宝内不按系统返回，避免退出蚂蚁森林）。 */
     private boolean recoverToRewardPanel(ForestAccessibilityService s, String where) {
         for (int i = 0; i < 3 && running; i++) {
             if (isRewardPanelOpen(s)) {
@@ -1354,8 +1467,11 @@ public class ForestEngine implements Runnable {
             if (isOwnForestHome()) {
                 break;
             }
-            s.back();
-            sleep(1400);
+            if ((s.hasText("找能量共获得") || s.isFriendForest()) && s.tapBackArrow()) {
+                sleep(1800);
+                continue;
+            }
+            break;
         }
         if (isRewardPanelOpen(s)) {
             return true;
