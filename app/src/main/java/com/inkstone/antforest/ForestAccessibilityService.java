@@ -421,8 +421,29 @@ public class ForestAccessibilityService extends AccessibilityService {
     /** 关掉挡路的安全提示/活动弹窗（只点安全的确认类按钮）。 */
     public boolean dismissPopups() {
         // 先走严格白名单（关闭/跳过/我知道了…），没有再退回原来的宽松匹配
+        // 注意：「关闭奖励弹窗」是奖励面板自己的右上角 X（点了会把整个面板关掉），
+        // 不能当成普通弹窗来点，需要关面板时显式调用 closeRewardPanel()。
         return closePopups()
-                || clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不", "关闭奖励弹窗");
+                || clickFirst("我知道了", "知道了", "稍后再说", "以后再说", "暂不");
+    }
+
+    /** 点奖励面板右上角的 X（content-desc「关闭奖励弹窗」）把面板关掉。 */
+    public boolean closeRewardPanel() {
+        for (AccessibilityNodeInfo n : textNodes()) {
+            if (!label(n).contains("关闭奖励弹窗")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (tap(r.centerX(), r.centerY())) {
+                Logs.i("[面板] 点 X 关闭奖励面板 @" + r.centerX() + "," + r.centerY());
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -430,7 +451,7 @@ public class ForestAccessibilityService extends AccessibilityService {
      * 只认这些"点了就消失"的文案；「立即体验」「去逛逛」「查看详情」这类会跳走的词一律不碰。
      */
     private static final String[] DISMISS_TEXTS = {
-            "关闭", "关闭广告", "关闭弹窗", "关闭奖励弹窗", "跳过", "跳过广告", "跳过该广告", "跳过 >",
+            "关闭", "关闭广告", "关闭弹窗", "跳过", "跳过广告", "跳过该广告", "跳过 >",
             "我知道了", "知道了", "稍后再说", "以后再说", "下次再说", "暂不", "暂不开启",
             "残忍拒绝", "不了谢谢", "不了，谢谢"
     };

@@ -372,6 +372,45 @@ public class ForestEngine implements Runnable {
         return s != null && s.hasText("稍等片刻");
     }
 
+    /** 当前画面是否整体偏暗（有半透明黑色蒙层 / 活动插屏盖着）。 */
+    private boolean isDarkFrame() {
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return false;
+        }
+        boolean d = Pixels.isDarkOverlay(bmp);
+        bmp.recycle();
+        return d;
+    }
+
+    /**
+     * 关掉画布渲染的活动插屏（如点某些「立即领取」后弹出的「森林寻宝 赶紧点击抽奖吧」）。
+     *
+     * 真机（2026-12-31）：这类插屏没有控件节点、也没有关闭/跳过按钮，只有底部一个画布画的 X（540,1983）。
+     * 系统返回键不能按：在支付宝里按返回会把整个蚂蚁森林退掉（实测退到了支付宝首页）。
+     * 返回 true 表示处理掉了一个插屏。
+     */
+    private boolean dismissInterstitial(ForestAccessibilityService s) {
+        if (s == null || !inAlipayPkg(s.activePackage()) || !isDarkFrame()) {
+            return false;
+        }
+        Logs.i("[弹层] 画面整体变暗 → 判定有活动插屏盖在上面");
+        if (s.closePopups()) {
+            sleep(1200);
+            if (!isDarkFrame()) {
+                Logs.i("[弹层] 插屏已关闭（关闭按钮）");
+                return true;
+            }
+        }
+        int x = Math.round(Config.interstitialCloseX * scaleX);
+        int y = Math.round(Config.interstitialCloseY * scaleY);
+        s.tap(x, y);
+        sleep(1600);
+        boolean still = isDarkFrame();
+        Logs.i("[弹层] 点插屏 X @" + x + "," + y + " 后" + (still ? "画面仍偏暗" : "插屏已关闭"));
+        return !still;
+    }
+
     // ------------------------------------------------------------ 页面状态
 
     /**
@@ -438,6 +477,10 @@ public class ForestEngine implements Runnable {
                 return false;
             }
             // 仍在支付宝里
+            if (dismissInterstitial(s)) {
+                stuck = 0;
+                continue;
+            }
             if (isFindEnergySummary(s)) {
                 Logs.i("[" + where + "] 当前是「找能量」结算页，点返回箭头回到好友页");
                 if (s.tapBackArrow()) {
@@ -508,6 +551,10 @@ public class ForestEngine implements Runnable {
                 }
                 return false;
             }
+            if (dismissInterstitial(s)) {
+                recoverTries = 0;
+                continue;
+            }
             if (isLoadingPage(s)) {
                 sleep(700);
                 continue;
@@ -543,14 +590,22 @@ public class ForestEngine implements Runnable {
         if (s == null || !inAlipayPkg(s.activePackage())) {
             return false;
         }
-        Bitmap bmp = ScreenCaptureService.grab();
-        if (bmp == null) {
-            return false;
+        // 画面识别在页面切换动画期间可能拿到上一帧，连续取 3 帧（间隔 450ms）任意一帧命中即可
+        for (int k = 0; k < 3 && running; k++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp != null) {
+                boolean reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+                boolean oneKey = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+                bmp.recycle();
+                if (reward && !oneKey) {
+                    return true;
+                }
+            }
+            if (k < 2) {
+                sleep(450);
+            }
         }
-        boolean reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight()) != null;
-        boolean oneKey = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
-        bmp.recycle();
-        return reward && !oneKey;
+        return false;
     }
 
     /**
@@ -628,6 +683,10 @@ public class ForestEngine implements Runnable {
                     sleep(1800);
                     continue;
                 }
+            }
+            if (dismissInterstitial(s)) {
+                stuck = 0;
+                continue;
             }
             if (s.hasText("正在跳转") && s.tapBackArrow()) {
                 // 任务链接的「正在跳转 / 打开淘宝」中间页：点返回箭头退回蚂蚁森林原页面
@@ -1233,6 +1292,10 @@ public class ForestEngine implements Runnable {
         int iter = 0;
         while (running && iter < 40) {
             iter++;
+            if (dismissInterstitial(s)) {
+                scrolls = 0;
+                continue;   // 插屏只会盖在面板上（画布层），关掉后面板还在，重新挑任务
+            }
             RewardTask t = pickRewardTask(s, daily, activity);
             if (t == null) {
                 if (scrolls < 4) {
@@ -1263,16 +1326,18 @@ public class ForestEngine implements Runnable {
             if (t.kind == KIND_CLAIM) {
                 rewardClaimed++;
                 sleep(700);
+                // 有些领取会弹活动插屏（画布蒙层）或小确认框：插屏在下一轮开头统一识别并关掉；
+                // 这里只点白名单里的安全小弹窗（绝不再点面板自己的 X —— 那会把整个奖励面板关掉）
+                if (!isDarkFrame()) {
+                    s.dismissPopups();
+                }
                 // 领取类一般留在面板（按钮变「已领取」）；被带离面板就恢复回面板
-                if (!isRewardPanelOpen(s)) {
+                if (!isRewardPanelOpen(s) && !isDarkFrame()) {
                     if (!recoverToRewardPanel(s, "领取后")) {
                         Logs.i("[奖励] 领取后回不到奖励面板，结束奖励环节");
                         break;
                     }
                     scrolls = 0;
-                } else {
-                    // 个别领取会弹出确认/结果弹层：点掉安全的关闭/知道了
-                    s.dismissPopups();
                 }
                 continue;
             }
@@ -1363,14 +1428,15 @@ public class ForestEngine implements Runnable {
         Logs.i("[奖励] 每日奖励 " + rewardClaimed + " 次，站内活动 " + rewardBrowsed
                 + " 条，站外跳过 " + rewardSkippedOutside + " 条" + delta);
 
-        // 关掉奖励面板（点面板上的「关闭奖励弹窗」/X 图标）。不按系统返回：在首页根页面按返回会退出蚂蚁森林。
+        // 关掉奖励面板（点面板右上角 X，desc=关闭奖励弹窗）。不按系统返回：在首页根页面按返回会退出蚂蚁森林。
         if (isRewardPanelOpen(s)) {
-            if (!s.closePopups()) {
-                s.dismissPopups();
+            if (dismissInterstitial(s)) {
                 sleep(800);
             }
-            if (isRewardPanelOpen(s)) {
-                Logs.i("[奖励] 面板没有可点的关闭按钮，保持原样（下次运行会自动处理）");
+            if (!s.closeRewardPanel()) {
+                Logs.i("[奖励] 面板上没有可点的 X，保持原样（下次运行会自动处理）");
+            } else {
+                sleep(900);
             }
         }
     }

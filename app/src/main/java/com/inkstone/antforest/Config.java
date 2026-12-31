@@ -50,6 +50,10 @@ public final class Config {
     public static int drawOverlayCloseX = 540;
     public static int drawOverlayCloseY = 2106;
 
+    /** 活动插屏（"森林寻宝 赶紧点击抽奖吧"）底部 X 关闭按钮中心（基准 1080x2340，实测 540,1983）。 */
+    public static int interstitialCloseX = 540;
+    public static int interstitialCloseY = 1983;
+
     /** 每天第一次进森林时的宣传页/弹窗，最多尝试关闭几轮。 */
     public static int popupRounds = 6;
 

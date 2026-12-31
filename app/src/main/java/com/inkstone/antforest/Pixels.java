@@ -221,6 +221,40 @@ public final class Pixels {
     }
 
     /**
+     * 活动插屏 / 大弹层（半透明黑色蒙层盖住整个页面）是否出现。
+     * 实测（2026-12-31）：蚂蚁森林里点某些「立即领取」会弹出画布渲染的「森林寻宝 赶紧点击抽奖吧」插屏，
+     * 整屏明显变暗（暗像素占比 ≈0.51），而首页/奖励面板/抽奖页都只有 0.01~0.04。
+     * 插屏的关闭 X 不在控件树里（画布画的），只能靠画面识别 + 固定坐标点击。
+     */
+    public static boolean isDarkOverlay(Bitmap bmp) {
+        if (bmp == null) {
+            return false;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int x0 = (int) (w * 0.04);
+        int x1 = (int) (w * 0.96);
+        int y0 = (int) (h * 0.15);
+        int y1 = (int) (h * 0.92);
+        int dark = 0;
+        int tot = 0;
+        for (int y = y0; y < y1; y += 12) {
+            for (int x = x0; x < x1; x += 12) {
+                int c = bmp.getPixel(x, y);
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                int mx = Math.max(r, Math.max(g, b));
+                tot++;
+                if (mx < 95) {
+                    dark++;
+                }
+            }
+        }
+        return tot > 0 && dark * 100 / tot > 28;
+    }
+
+    /**
      * 画面指纹：在抽奖页主体区域（纵向 14%~64%）取 10x16 网格采样，
      * 用来判断"点皮肤标签后画面是否真的换了"。
      */
