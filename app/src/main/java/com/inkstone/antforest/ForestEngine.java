@@ -553,8 +553,32 @@ public class ForestEngine implements Runnable {
         return reward && !oneKey;
     }
 
-    private boolean looksLikeFriendForest() {
+    /**
+     * 是否在「自家森林首页」这个根页面（用于决定能不能点小程序返回箭头）。
+     * 标题可读时以标题为准（"Ant Forest" 且不是好友页）；标题读不到时要求同时看到「找能量」+「领奖励」+ 没有「一键收」。
+     */
+    private boolean atOwnForestRoot(ForestAccessibilityService s) {
+        if (s == null || !inAlipayPkg(s.activePackage())) {
+            return false;
+        }
+        String t = s.forestTitle();
+        if (t != null) {
+            return t.contains("Ant Forest") && !t.contains("'s Ant Forest");
+        }
         Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return false;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        boolean ok = Pixels.findEnergyButton(bmp, w, h) != null
+                && Pixels.findRewardIcon(bmp, w, h) != null
+                && Pixels.findOneKeyButton(bmp, w, h) == null;
+        bmp.recycle();
+        return ok;
+    }
+
+    private boolean looksLikeFriendForest() {        Bitmap bmp = ScreenCaptureService.grab();
         if (bmp == null) {
             return false;
         }
@@ -604,6 +628,12 @@ public class ForestEngine implements Runnable {
                     sleep(1800);
                     continue;
                 }
+            }
+            if (s.hasText("正在跳转") && s.tapBackArrow()) {
+                // 任务链接的「正在跳转 / 打开淘宝」中间页：点返回箭头退回蚂蚁森林原页面
+                Logs.i("[" + where + "] 当前是跳转中间页，点返回箭头退回蚂蚁森林");
+                sleep(1800);
+                continue;
             }
             if (isOwnForestHome()) {
                 return true;
@@ -1118,7 +1148,7 @@ public class ForestEngine implements Runnable {
         }
         for (AccessibilityNodeInfo n : s.textNodes()) {
             String t = ForestAccessibilityService.label(n).trim();
-            if (t.contains("我的活力值") || t.contains("坚持绿色承诺")) {
+            if (t.contains("我的活力值") || t.contains("坚持绿色承诺") || t.contains("活力值")) {
                 return true;
             }
         }
@@ -1221,7 +1251,7 @@ public class ForestEngine implements Runnable {
                     + " @" + t.cx + "," + t.cy);
             s.tap(t.cx, t.cy);
 
-            String left = waitLeavingAlipay(s, 3000);
+            String left = waitLeavingAlipay(s, 5000);
             if (!left.isEmpty()) {
                 if (!onExternalRewardTask(s, t, left)) {
                     return;
@@ -1251,9 +1281,16 @@ public class ForestEngine implements Runnable {
             Logs.i("[奖励] 站内活动停留 " + (t.dwellMs / 1000) + "s");
             long end = System.currentTimeMillis() + t.dwellMs;
             boolean jumped = false;
+            String lastPkg = "";
             while (System.currentTimeMillis() < end && running) {
                 sleep(400);
                 String p = s.activePackage();
+                if (!p.equals(lastPkg)) {
+                    lastPkg = p;
+                    if (!p.isEmpty()) {
+                        Logs.i("[奖励] 停留期间前台：" + p);
+                    }
+                }
                 if (!p.isEmpty() && !inAlipayPkg(p)) {
                     jumped = true;
                     left = p;
@@ -1268,23 +1305,37 @@ public class ForestEngine implements Runnable {
                 continue;
             }
             rewardBrowsed++;
-            // 返回：有些活动返回到奖励面板，有些返回到森林首页
+            // 返回奖励面板 / 森林首页。
+            // 真机结论（2026-12-31）：在支付宝里绝不能按系统返回 —— 任务页 / 会员中心返回一层后
+            // 再按就可能退出整个蚂蚁森林（甚至退回我们自己的 App / 桌面，后台又拉不回来）。
+            // 只用小程序顶栏的返回箭头退一层，每退一层重新判断页面；已在自家森林根页面就停手。
             boolean backOk = false;
-            for (int b = 0; b < 3 && running; b++) {
-                if (isRewardPanelOpen(s) || isOwnForestHome()) {
+            for (int b = 0; b < 4 && running; b++) {
+                if (isRewardPanelOpen(s)) {
                     backOk = true;
                     break;
                 }
-                s.back();
-                sleep(1400);
-                if (isRewardPanelOpen(s) || isOwnForestHome()) {
-                    backOk = true;
+                if (!inAlipayPkg(s.activePackage())) {
+                    break;   // 跑到了外部 App，交给 ensureOwnForestHome 里的返回到支付宝逻辑
+                }
+                if (atOwnForestRoot(s)) {
+                    backOk = true;   // 面板被关掉了但人已在森林首页，稍后重开面板即可
                     break;
                 }
-                String p = s.activePackage();
-                if (!p.isEmpty() && !inAlipayPkg(p)) {
-                    break;   // 返回竟跳到了外部 App
+                if (isFindEnergySummary(s)) {
+                    s.tapBackArrow();
+                    sleep(2000);
+                    continue;
                 }
+                if (s.closePopups()) {
+                    sleep(1200);
+                    continue;
+                }
+                if (s.tapBackArrow()) {
+                    sleep(2200);
+                    continue;
+                }
+                sleep(900);
             }
             if (!backOk) {
                 if (!ensureOwnForestHome("活动返回后")) {
@@ -1312,11 +1363,14 @@ public class ForestEngine implements Runnable {
         Logs.i("[奖励] 每日奖励 " + rewardClaimed + " 次，站内活动 " + rewardBrowsed
                 + " 条，站外跳过 " + rewardSkippedOutside + " 条" + delta);
 
-        // 关掉奖励面板（点面板右上角 X 或按返回）
+        // 关掉奖励面板（点面板上的「关闭奖励弹窗」/X 图标）。不按系统返回：在首页根页面按返回会退出蚂蚁森林。
         if (isRewardPanelOpen(s)) {
             if (!s.closePopups()) {
-                s.back();
-                sleep(1000);
+                s.dismissPopups();
+                sleep(800);
+            }
+            if (isRewardPanelOpen(s)) {
+                Logs.i("[奖励] 面板没有可点的关闭按钮，保持原样（下次运行会自动处理）");
             }
         }
     }
@@ -1549,9 +1603,10 @@ public class ForestEngine implements Runnable {
         if (first < 0) {
             Logs.i("[抽奖] 没读到「还有 N 次机会」，可能没进抽奖页，放弃（避免乱点）");
             saveFrame("21_draw_page_fail");
-            if (s.activePackage().contains("Alipay") && !isOwnForestHome() && !isRewardPanelOpen(s)) {
-                s.back();
-                sleep(1200);
+            if (s.activePackage().contains("Alipay") && !atOwnForestRoot(s) && !isRewardPanelOpen(s)) {
+                // 没进抽奖页：可能点到了别的小程序页，用顶栏返回箭头退一层（不按系统返回）
+                s.tapBackArrow();
+                sleep(1500);
             }
             return;
         }
