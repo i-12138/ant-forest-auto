@@ -1383,14 +1383,16 @@ public class ForestEngine implements Runnable {
 
     /** 记下「不好做」的活动：本次直接跳过，并持久化到「不做的活动」名单（以后运行也不再点）。 */
     private void markHardTask(RewardTask t, String why) {
-        String name = t.title.isEmpty() ? t.label : t.title;
         rewardSkippedHard++;
-        if (!t.title.isEmpty()) {
-            rewardBlocked.add(t.title);
+        if (t.title.isEmpty()) {
+            // 认不出是哪一行：只在本次跳过（不写名单，避免把「立即领取」这种通用按钮文案写进去）
+            Logs.i("[奖励] 点了会「" + why + "」→ 不是点一下就到账，本次跳过（未识别行标题，不记名单）");
+            return;
         }
-        Logs.i("[奖励] 「" + name + "」" + why + " → 不是点一下就到账，跳过（以后也不再做）");
+        rewardBlocked.add(t.title);
+        Logs.i("[奖励] 「" + t.title + "」" + why + " → 不是点一下就到账，跳过（以后也不再做）");
         try {
-            Prefs.addExternalTask(ctx, name);
+            Prefs.addExternalTask(ctx, t.title);
         } catch (Throwable ignored) {
         }
     }
@@ -1489,6 +1491,9 @@ public class ForestEngine implements Runnable {
             if (t.isEmpty() || t.length() > 24 || !hasCjk(t)) {
                 continue;
             }
+            if (t.length() > 16 || t.contains(" ") || t.contains("\n")) {
+                continue;   // 真机：任务标题都较短且不含空格；带空格的是面板横幅 / 首页动态文案
+            }
             if (t.equals("领取") || t.equals("去领取") || t.equals("立即领取") || t.equals("去看看")
                     || t.equals("逛一逛") || t.equals("去逛逛") || t.equals("去参与")
                     || t.equals("去完成") || t.equals("已领取") || t.equals("已完成")
@@ -1557,12 +1562,18 @@ public class ForestEngine implements Runnable {
 
     /** 处理"点了跳到外部应用"的任务：拉黑 + 返回支付宝 + 重开奖励面板。返回是否已回到奖励面板。 */
     private boolean onExternalRewardTask(ForestAccessibilityService s, RewardTask t, String pkg) {
-        String name = t.title.isEmpty() ? t.label : t.title;
-        rewardBlocked.add(t.title.isEmpty() ? t.key : t.title);
-        rewardBlocked.add(t.key);
         rewardSkippedOutside++;
-        Logs.i("[奖励] 「" + name + "」跳到站外应用（" + pkg + "），立即返回并跳过（以后直接跳过）");
-        Prefs.addExternalTask(ctx, name);
+        rewardBlocked.add(t.key);
+        if (t.title.isEmpty()) {
+            Logs.i("[奖励] 点了会跳到外部应用（" + pkg + "）→ 不参与，立即返回；未识别行标题，本次跳过不记名单");
+        } else {
+            rewardBlocked.add(t.title);
+            Logs.i("[奖励] 「" + t.title + "」跳到外部应用（" + pkg + "）→ 不参与，立即返回并记入不做的名单");
+            try {
+                Prefs.addExternalTask(ctx, t.title);
+            } catch (Throwable ignored) {
+            }
+        }
         returnToAlipay(s);
         if (!ensureOwnForestHome("站外返回")) {
             Logs.i("[奖励] 站外返回后回不到自己的森林，结束奖励环节");
