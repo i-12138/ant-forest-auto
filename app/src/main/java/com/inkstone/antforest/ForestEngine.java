@@ -618,19 +618,17 @@ public class ForestEngine implements Runnable {
         }
         String t = s.forestTitle();
         if (t != null) {
-            return t.contains("Ant Forest") && !t.contains("'s Ant Forest");
-        }
-        Bitmap bmp = ScreenCaptureService.grab();
-        if (bmp == null) {
+            if (t.contains("'s Ant Forest")) {
+                return false;
+            }
+            if (t.contains("Ant Forest")) {
+                return true;
+            }
+            // 标题明确是别的页面（中文标题的其它小程序页）
             return false;
         }
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        boolean ok = Pixels.findEnergyButton(bmp, w, h) != null
-                && Pixels.findRewardIcon(bmp, w, h) != null
-                && Pixels.findOneKeyButton(bmp, w, h) == null;
-        bmp.recycle();
-        return ok;
+        // 标题读不到：看画面（自家首页 = 有「找奖励」圆钮 + 没有「一键收」）
+        return isOwnForestHome();
     }
 
     private boolean looksLikeFriendForest() {        Bitmap bmp = ScreenCaptureService.grab();
@@ -742,10 +740,10 @@ public class ForestEngine implements Runnable {
                 sleep(1000);
                 continue;
             }
-            // 其它页面（标题未知 / 蚂蚁森林里的其它页）
-            if (looksLikeFriendForest() && s.tapBackArrow()) {
-                Logs.i("[" + where + "] 画面是好友森林，点小程序返回箭头");
-                sleep(1800);
+            // 其它页面（蚂蚁森林里的其它子页面，如任务页 / 会员中心 / 寻宝页）
+            if ((looksLikeFriendForest() || !atOwnForestRoot(s)) && s.tapBackArrow()) {
+                Logs.i("[" + where + "] 当前在蚂蚁森林的其它页，点小程序返回箭头退一层");
+                sleep(2000);
                 continue;
             }
             if (s.closePopups()) {
@@ -1173,7 +1171,16 @@ public class ForestEngine implements Runnable {
     private static final int KIND_CLAIM = 0;
     private static final int KIND_BROWSE = 1;
 
-    private static int classify(String label) {
+    /**
+     * 分类：行标题里带「逛 / 看 / 参与 / 抽 / 浏览」的一律按站内活动（要停留浏览 + 退回），
+     * 哪怕按钮写的是「立即领取」（真机：行「逛一逛神奇物种」的按钮就是「立即领取」）；
+     * 其余看按钮文案：独立的「领取 / 去领取」= 直接到账（每日奖励），其它 = 站内活动。
+     */
+    private static int classify(String label, String title) {
+        if (title.contains("逛") || title.contains("看") || title.contains("参与")
+                || title.contains("抽") || title.contains("浏览")) {
+            return KIND_BROWSE;
+        }
         return isDirectClaim(label) ? KIND_CLAIM : KIND_BROWSE;
     }
 
@@ -1207,7 +1214,8 @@ public class ForestEngine implements Runnable {
         }
         for (AccessibilityNodeInfo n : s.textNodes()) {
             String t = ForestAccessibilityService.label(n).trim();
-            if (t.contains("我的活力值") || t.contains("坚持绿色承诺") || t.contains("活力值")) {
+            // 「关闭奖励弹窗」是面板右上角 X 的 desc：只要面板开着它就一定在控件树里（列表滚到哪都在）
+            if (t.contains("关闭奖励弹窗") || t.contains("我的活力值") || t.contains("坚持绿色承诺")) {
                 return true;
             }
         }
@@ -1296,6 +1304,15 @@ public class ForestEngine implements Runnable {
                 scrolls = 0;
                 continue;   // 插屏只会盖在面板上（画布层），关掉后面板还在，重新挑任务
             }
+            if (!isRewardPanelOpen(s)) {
+                // 面板被关掉了 / 上一步点进了子页面 / 被带回了森林首页：统一恢复回奖励面板再挑任务
+                if (!recoverToRewardPanel(s, "循环检查")) {
+                    Logs.i("[奖励] 回不到奖励面板，结束奖励环节");
+                    break;
+                }
+                scrolls = 0;
+                continue;
+            }
             RewardTask t = pickRewardTask(s, daily, activity);
             if (t == null) {
                 if (scrolls < 4) {
@@ -1325,13 +1342,14 @@ public class ForestEngine implements Runnable {
 
             if (t.kind == KIND_CLAIM) {
                 rewardClaimed++;
-                sleep(700);
-                // 有些领取会弹活动插屏（画布蒙层）或小确认框：插屏在下一轮开头统一识别并关掉；
-                // 这里只点白名单里的安全小弹窗（绝不再点面板自己的 X —— 那会把整个奖励面板关掉）
-                if (!isDarkFrame()) {
+                sleep(900);
+                // 有些「立即领取」其实会弹活动插屏（画布蒙层）或把人带到别的页面：
+                //  - 插屏：下一轮开头 dark 检测统一关掉（这里不点任何东西，避免误触面板 X）；
+                //  - 小确认框：只点白名单里的安全文案。
+                if (!isDarkFrame() && isRewardPanelOpen(s)) {
                     s.dismissPopups();
                 }
-                // 领取类一般留在面板（按钮变「已领取」）；被带离面板就恢复回面板
+                // 领取类一般留在面板（按钮变「已领取」）；被带离面板由下一轮开头的面板检查恢复
                 if (!isRewardPanelOpen(s) && !isDarkFrame()) {
                     if (!recoverToRewardPanel(s, "领取后")) {
                         Logs.i("[奖励] 领取后回不到奖励面板，结束奖励环节");
@@ -1441,34 +1459,55 @@ public class ForestEngine implements Runnable {
         }
     }
 
-    /** 从当前屏找下一个可做的奖励项（跳过已处理 / 已拉黑 / 已领取 / 关闭的类别）。 */
+    /**
+     * 从当前屏找下一个可做的奖励项（跳过已处理 / 已拉黑 / 已领取 / 关闭的类别）。
+     *
+     * 只认奖励面板右侧那一列动作药丸按钮（x 中心在 820~960、宽度 ≤ 320）：
+     * 面板盖在森林首页上时，首页的节点（如 View All / 去参与）和面板整行卡片节点都还在控件树里，
+     * 不过滤的话会点到被盖住的首页元素或行卡片中心。
+     */
     private RewardTask pickRewardTask(ForestAccessibilityService s, boolean daily, boolean activity) {
+        int screenW = 1080;
+        try {
+            DisplayMetrics dm = new DisplayMetrics();
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            screenW = dm.widthPixels;
+        } catch (Throwable ignored) {
+        }
+        int pillLeft = (int) (screenW * 0.70);
+        int pillRight = (int) (screenW * 0.95);
         List<AccessibilityNodeInfo> nodes = s.findClickable("领取", "去看看", "逛一逛", "去参与", "去逛逛");
         for (AccessibilityNodeInfo n : nodes) {
             String l = ForestAccessibilityService.label(n);
-            if (l.isEmpty()) {
+            if (l.isEmpty() || l.length() > 12) {
                 continue;
             }
             if (l.contains("已领取") || l.contains("已参与") || l.contains("已完成")
                     || l.contains("已浏览") || l.contains("已逛")) {
                 continue;
             }
-            if (l.contains("去抽奖") || l.contains("去兑换")) {
+            if (l.contains("去抽奖") || l.contains("去兑换") || l.contains("领取奖励")) {
                 continue;
             }
-            int kind = classify(l);
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0 || r.height() > 200) {
+                continue;
+            }
+            // 只要右侧药丸按钮
+            if (r.centerX() < pillLeft || r.centerX() > pillRight || r.width() > screenW * 0.30) {
+                continue;
+            }
+            String title = rowTitle(s, r);
+            int kind = classify(l, title);
             if (kind == KIND_CLAIM && !daily) {
                 continue;   // 关掉「每日奖励」：领取类一律不动
             }
             if (kind == KIND_BROWSE && !activity) {
                 continue;   // 关掉「站内活动」：浏览类一律不动
             }
-            Rect r = new Rect();
-            n.getBoundsInScreen(r);
-            if (r.width() <= 0 || r.height() <= 0) {
-                continue;
-            }
-            String title = rowTitle(s, r);
             String base = title.isEmpty() ? l : title;
             if (rewardBlocked.contains(base)) {
                 continue;
@@ -1490,16 +1529,31 @@ public class ForestEngine implements Runnable {
         return null;
     }
 
-    /** 取按钮左侧同一行的标题文案（用于日志 / 去重 / 站外名单）。 */
+    private static boolean hasCjk(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 取按钮左侧同一行的标题文案（用于日志 / 去重 / 站外名单）。
+     * 必须含中文：面板盖在首页上时，同一行位置还叠着首页的英文节点（Get From Friends 等）。
+     */
     private String rowTitle(ForestAccessibilityService s, Rect btn) {
         String best = "";
         for (AccessibilityNodeInfo n : s.textNodes()) {
             String t = n.getText() == null ? "" : n.getText().toString().trim();
-            if (t.isEmpty() || t.length() > 24) {
+            if (t.isEmpty() || t.length() > 24 || !hasCjk(t)) {
                 continue;
             }
-            if (t.contains("领取") || t.contains("去看看") || t.contains("逛一逛")
-                    || t.contains("去参与") || t.contains("去逛逛") || t.equals("已领取")) {
+            if (t.equals("领取") || t.equals("去领取") || t.equals("立即领取") || t.equals("去看看")
+                    || t.equals("逛一逛") || t.equals("去逛逛") || t.equals("去参与")
+                    || t.equals("去完成") || t.equals("已领取") || t.equals("已完成")
+                    || t.equals("已参与") || t.equals("去抽奖") || t.equals("去兑换")) {
                 continue;
             }
             Rect r = new Rect();
@@ -1599,12 +1653,26 @@ public class ForestEngine implements Runnable {
 
     /** 回不到奖励面板时的恢复路径（在支付宝内不按系统返回，避免退出蚂蚁森林）。 */
     private boolean recoverToRewardPanel(ForestAccessibilityService s, String where) {
-        for (int i = 0; i < 3 && running; i++) {
+        for (int i = 0; i < 5 && running; i++) {
             if (isRewardPanelOpen(s)) {
                 return true;
             }
-            if (!inAlipay()) {
+            if (!inAlipayPkg(s.activePackage())) {
                 returnToAlipay(s);
+                continue;
+            }
+            if (dismissInterstitial(s)) {
+                continue;
+            }
+            if (readDrawChances(s) >= 0 || s.hasText("消耗活力值")) {
+                // 被带进了抽奖页：用顶栏返回箭头退回
+                if (s.tapBackArrow()) {
+                    sleep(2200);
+                    continue;
+                }
+            }
+            if (s.hasText("正在跳转") && s.tapBackArrow()) {
+                sleep(1800);
                 continue;
             }
             if (s.closePopups()) {
@@ -1614,8 +1682,15 @@ public class ForestEngine implements Runnable {
             if (isOwnForestHome()) {
                 break;
             }
-            if ((s.hasText("找能量共获得") || s.isFriendForest()) && s.tapBackArrow()) {
-                sleep(1800);
+            if (isFindEnergySummary(s) || s.isFriendForest()) {
+                if (s.tapBackArrow()) {
+                    sleep(1800);
+                    continue;
+                }
+            }
+            // 其它子页面（任务页 / 会员中心等）：顶栏返回箭头退一层，别按系统返回
+            if (!atOwnForestRoot(s) && s.tapBackArrow()) {
+                sleep(1900);
                 continue;
             }
             break;
