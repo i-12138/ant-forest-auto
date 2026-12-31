@@ -194,6 +194,71 @@ public final class Pixels {
     }
 
     /**
+     * 抽奖结果弹层（"恭喜抽中 10g 能量" + 一颗占满屏幕中央的大能量球）是否盖在页面上。
+     * 实测：弹层出现时中央区域亮黄绿占比 ≈0.43，正常抽奖页只有 ≈0.07。
+     */
+    public static boolean isDrawRewardOverlay(Bitmap bmp, int w, int h) {
+        if (bmp == null) {
+            return false;
+        }
+        int x0 = (int) (w * 0.22);
+        int x1 = (int) (w * 0.78);
+        int y0 = (int) (h * 0.34);
+        int y1 = (int) (h * 0.64);
+        int hit = 0;
+        int tot = 0;
+        float[] hsv = new float[3];
+        for (int y = y0; y < y1; y += 4) {
+            for (int x = x0; x < x1; x += 4) {
+                Color.colorToHSV(bmp.getPixel(x, y), hsv);
+                tot++;
+                if (hsv[0] >= 60f && hsv[0] <= 115f && hsv[1] > 0.60f && hsv[2] > 0.75f) {
+                    hit++;
+                }
+            }
+        }
+        return tot > 0 && (float) hit / tot > 0.25f;
+    }
+
+    /**
+     * 画面指纹：在抽奖页主体区域（纵向 14%~64%）取 10x16 网格采样，
+     * 用来判断"点皮肤标签后画面是否真的换了"。
+     */
+    public static int[] signature(Bitmap bmp) {
+        if (bmp == null) {
+            return new int[0];
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] out = new int[10 * 16];
+        int k = 0;
+        for (int gy = 0; gy < 16; gy++) {
+            int y = (int) (h * (0.14 + 0.50 * (gy + 0.5) / 16));
+            for (int gx = 0; gx < 10; gx++) {
+                int x = (int) (w * (0.05 + 0.90 * (gx + 0.5) / 10));
+                out[k++] = bmp.getPixel(Math.min(w - 1, x), Math.min(h - 1, y)) & 0xFFFFFF;
+            }
+        }
+        return out;
+    }
+
+    /** 两个画面指纹的平均通道差（0~1）。同皮肤 ≈0.01~0.03，不同皮肤 ≈0.22。 */
+    public static float signatureDiff(int[] a, int[] b) {
+        if (a == null || b == null || a.length == 0 || a.length != b.length) {
+            return 1f;
+        }
+        long sum = 0;
+        for (int i = 0; i < a.length; i++) {
+            int p = a[i];
+            int q = b[i];
+            sum += Math.abs(((p >> 16) & 0xFF) - ((q >> 16) & 0xFF))
+                    + Math.abs(((p >> 8) & 0xFF) - ((q >> 8) & 0xFF))
+                    + Math.abs((p & 0xFF) - (q & 0xFF));
+        }
+        return sum / (float) (a.length * 3 * 255);
+    }
+
+    /**
      * 抽奖页（森林首页「1t」挂件进去的那页）下半部的大黄按钮中心；没有则返回 null。
      *
      * 实测两处都一样：底部任务面板里的「去抽奖」bbox 约 (285,1600)-(795,1760)（宽 510、高 160、宽高比 3.2），

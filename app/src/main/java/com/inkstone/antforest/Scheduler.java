@@ -91,11 +91,8 @@ public final class Scheduler {
         }
         long at = System.currentTimeMillis() + Math.max(1000L, delayMs);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(c));
-            } else {
-                am.setExact(AlarmManager.RTC_WAKEUP, at, pending(c));
-            }
+            // 与每日定时一样用 setAlarmClock：精确、且不会像 setExactAndAllowWhileIdle 那样被 Doze 推迟
+            am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, null), pending(c));
             Prefs.setNextTrigger(c, at);
             Logs.i("已安排一次性触发：" + format(at) + "（" + (delayMs / 1000) + " 秒后，模拟定时）");
         } catch (Throwable t) {

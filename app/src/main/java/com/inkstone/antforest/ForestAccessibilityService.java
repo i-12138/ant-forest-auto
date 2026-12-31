@@ -164,16 +164,78 @@ public class ForestAccessibilityService extends AccessibilityService {
         return s.trim();
     }
 
-    /** 当前前台包名。 */
+    /** 当前前台包名（优先取活动窗口，取不到再在窗口列表里找最上层的应用窗口）。 */
     public String activePackage() {
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
-                return root.getPackageName().toString();
+                String p = root.getPackageName().toString();
+                if (!p.isEmpty()) {
+                    return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            List<AccessibilityWindowInfo> ws = getWindows();
+            if (ws != null) {
+                for (AccessibilityWindowInfo w : ws) {
+                    if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    if (!w.isActive()) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r != null && r.getPackageName() != null) {
+                        return r.getPackageName().toString();
+                    }
+                }
+                for (AccessibilityWindowInfo w : ws) {
+                    if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r != null && r.getPackageName() != null) {
+                        return r.getPackageName().toString();
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
         return "";
+    }
+
+    /** 设备真实屏幕高度（像素），用于区分顶栏与内容区。 */
+    public int screenHeight() {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        try {
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) getSystemService(android.content.Context.WINDOW_SERVICE);
+            if (wm != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+                return dm.heightPixels;
+            }
+        } catch (Throwable ignored) {
+        }
+        return getResources().getDisplayMetrics().heightPixels;
+    }
+
+    /** 文本/描述精确等于 text 且坐标有效（真的显示在屏幕上）的第一个节点，找不到返回 null。 */
+    public AccessibilityNodeInfo findVisibleExact(String text) {
+        for (AccessibilityNodeInfo n : textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            String d = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+            if (!t.equals(text) && !d.equals(text)) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0) {
+                return n;
+            }
+        }
+        return null;
     }
 
     public boolean isAlipayForeground() {
@@ -286,28 +348,46 @@ public class ForestAccessibilityService extends AccessibilityService {
      * 关闭当前的宣传页/弹窗。返回 true 表示点到了某个「关闭/跳过」类控件。
      *
      * 顺序：文案白名单 → content-desc 是关闭/close 的图标按钮。
-     * 两者都没有时返回 false，由上层的"按返回 / 点右上角"兜底。
+     * 两者都没有时返回 false，由上层决定按返回还是重开。
+     *
+     * 真机踩坑（2026-12-31）：支付宝小程序的顶栏右侧有一个 content-desc="Close"
+     * 的关闭图标（[933,108][1055,198]，点它会把整个蚂蚁森林关掉、退回支付宝首页，
+     * 之后在支付宝首页上乱点就会拉起闲鱼/淘宝等外部程序）。
+     * 所以顶栏区域（屏幕高度前 10%）内的控件只允许「跳过」类文案，其余一律不点。
      */
     public boolean closePopups() {
+        int h = screenHeight();
+        int topBarBottom = (int) (h * 0.10);
         // 1) 文案白名单（短文案，避免把长句里的"关闭"当按钮）
         for (AccessibilityNodeInfo n : textNodes()) {
             String t = label(n).trim();
             if (t.isEmpty() || t.length() > 10) {
                 continue;
             }
+            boolean hit = false;
             for (String w : DISMISS_TEXTS) {
-                if (!t.equals(w)) {
-                    continue;
-                }
-                Rect r = new Rect();
-                n.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0 && tap(r.centerX(), r.centerY())) {
-                    Logs.i("[弹窗] 点「" + t + "」@" + r.centerX() + "," + r.centerY());
-                    return true;
+                if (t.equals(w)) {
+                    hit = true;
+                    break;
                 }
             }
+            if (!hit) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (r.centerY() < topBarBottom && !t.startsWith("跳过")) {
+                continue;   // 顶栏里只认「跳过」，避免误点小程序自身的关闭/返回
+            }
+            if (tap(r.centerX(), r.centerY())) {
+                Logs.i("[弹窗] 点「" + t + "」@" + r.centerX() + "," + r.centerY());
+                return true;
+            }
         }
-        // 2) 关闭图标（content-desc）
+        // 2) 关闭图标（content-desc）：只认内容区里的，顶栏（小程序自带的 Close）绝不点
         for (AccessibilityNodeInfo n : textNodes()) {
             CharSequence d = n.getContentDescription();
             if (d == null) {
@@ -320,7 +400,13 @@ public class ForestAccessibilityService extends AccessibilityService {
             }
             Rect r = new Rect();
             n.getBoundsInScreen(r);
-            if (r.width() > 0 && r.height() > 0 && tap(r.centerX(), r.centerY())) {
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (r.centerY() < topBarBottom) {
+                continue;   // 顶栏图标：可能是支付宝小程序自身的关闭/返回按钮
+            }
+            if (tap(r.centerX(), r.centerY())) {
                 Logs.i("[弹窗] 点关闭图标（desc=" + d + "）@" + r.centerX() + "," + r.centerY());
                 return true;
             }

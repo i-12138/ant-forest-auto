@@ -12,18 +12,27 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 自动化主流程（真机实测）：
- *  1. alipays:// 深链打开蚂蚁森林
+ *  1. alipays:// 深链打开蚂蚁森林（优先由前台界面发起，避免后台启动被系统拦截）
  *  2. 自己森林：截图找亮绿能量球 → 逐个点击（被带离页面时自动回退并拉黑该位置）
- *  3. 好友森林：一直点「一键收」直到按钮消失 → 点「找能量」→ 看下一位好友有没有「一键收」，
- *     没有就说明好友能量收光了，这是本轮结束的唯一标志
- *  4. 领奖励：打开底部「领奖励」面板，按两个互相独立的开关分别处理
- *     「每日奖励（点领取）」与「支付宝内活动（去看看/逛一逛）」；站外活动立即返回并跳过
+ *  3. 好友森林：一直点「一键收」直到按钮消失 → 点「找能量」→ 下一位好友；
+ *     点了「找能量」页面不再切换（且没有「一键收」）→ 好友能量收光，本轮结束
+ *  4. 去抽奖：首页「1t」挂件 → 抽奖页 → 每个皮肤各自「每日签到」+ 抽完次数 → 切换下一个皮肤
+ *  5. 领奖励面板：按两个互相独立的开关分别处理「每日奖励（点领取）」与
+ *     「支付宝内活动（去看看/逛一逛/去参与）」；跳到淘宝/闲鱼等外部 App 的活动立即返回并记住跳过
  */
 public class ForestEngine implements Runnable {
+
+    public static final String FOREST_URI = "alipays://platformapi/startapp?appId=60000002";
 
     private static volatile boolean running = false;
 
@@ -51,7 +60,8 @@ public class ForestEngine implements Runnable {
                 + " 每日奖励=" + Config.collectRewards
                 + " 站内活动=" + Config.browseTasks
                 + " 去抽奖=" + Config.drawTasks
-                + " 省电取帧=" + Config.captureOnDemand);
+                + " 省电取帧=" + Config.captureOnDemand
+                + " 调试帧=" + Config.saveDebugFrames);
         running = true;
         Thread t = new Thread(new ForestEngine(ctx.getApplicationContext()), "forest-engine");
         t.setDaemon(true);
@@ -71,6 +81,13 @@ public class ForestEngine implements Runnable {
     private final List<Rect> blockedAreas = new ArrayList<>();
     private int ballTaps;
     private android.os.PowerManager.WakeLock screenLock;
+
+    // 奖励面板（③ 站内活动）运行期状态
+    private final Set<String> rewardBlocked = new HashSet<>();
+    private final Set<String> rewardHandled = new HashSet<>();
+    private int rewardClaimed;
+    private int rewardBrowsed;
+    private int rewardSkippedOutside;
 
     private ForestEngine(Context ctx) {
         this.ctx = ctx;
@@ -100,14 +117,17 @@ public class ForestEngine implements Runnable {
                 ScreenCaptureService.resumeCapture(ctx);
                 sleep(1200);
             }
+            if (!ScreenCaptureService.isReady()) {
+                Logs.i("屏幕取帧未就绪（没有截屏帧），任务终止");
+                return;
+            }
             if (!openForest()) {
                 Logs.i("无法打开蚂蚁森林，任务终止");
                 return;
             }
             sleep(9000);
-            ensureForest();
-            // 每天第一次进森林经常先弹宣传页/活动页：确认真的站在森林首页，否则逐个关掉
             ensureForestHome("打开森林后");
+            // 每天第一次进森林经常先弹宣传页/活动页：确认真的站在森林首页，否则逐个关掉
             saveFrame("01_forest");
 
             collectOwnForest();
@@ -182,63 +202,128 @@ public class ForestEngine implements Runnable {
         }
     }
 
-    // ------------------------------------------------------------ 基础
+    // ------------------------------------------------------------ 基础：包名 / 深链
 
-    private boolean openForest() {
-        try {
-            Intent i = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("alipays://platformapi/startapp?appId=60000002"));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(i);
-            Logs.i("已用深链打开蚂蚁森林");
-            return true;
-        } catch (Throwable t) {
-            Logs.i("深链打开失败: " + t);
-        }
-        try {
-            Intent i = ctx.getPackageManager().getLaunchIntentForPackage("com.eg.android.AlipayGphone");
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(i);
-                Logs.i("已打开支付宝首页（需要人工进入蚂蚁森林）");
+    private static boolean inAlipayPkg(String p) {
+        return p != null && (p.contains("Alipay") || p.startsWith("com.alipay."));
+    }
+
+    private boolean inAlipay() {
+        ForestAccessibilityService s = svc();
+        return s != null && inAlipayPkg(s.activePackage());
+    }
+
+    private static String describePkg(String p) {
+        return p == null || p.isEmpty() ? "未知" : p;
+    }
+
+    private boolean waitInAlipay(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        do {
+            if (inAlipay()) {
                 return true;
             }
-        } catch (Throwable t) {
-            Logs.i("打开支付宝失败: " + t);
+            sleep(250);
+        } while (System.currentTimeMillis() < end && running);
+        return inAlipay();
+    }
+
+    /** 支付宝蚂蚁森林页面（标题含 Ant Forest，或画面里有「找能量」药丸 / 「领奖励」圆钮 / 「一键收」）。 */
+    private boolean looksLikeForestPage() {
+        ForestAccessibilityService s = svc();
+        if (s == null || !inAlipayPkg(s.activePackage())) {
+            return false;
         }
+        String t = s.forestTitle();
+        if (t != null && t.contains("Ant Forest")) {
+            return true;
+        }
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return false;
+        }
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        boolean ok = Pixels.findEnergyButton(bmp, w, h) != null
+                || Pixels.findRewardIcon(bmp, w, h) != null
+                || Pixels.findOneKeyButton(bmp, w, h) != null;
+        bmp.recycle();
+        return ok;
+    }
+
+    private boolean waitForestVisible(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        do {
+            if (looksLikeForestPage()) {
+                return true;
+            }
+            sleep(300);
+        } while (System.currentTimeMillis() < end && running);
+        return looksLikeForestPage();
+    }
+
+    private boolean launchDeepLink() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(FOREST_URI));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            Logs.i("深链启动异常: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 打开 / 回到蚂蚁森林。
+     *
+     * 关键：引擎线程在 App 处于后台时 ctx.startActivity 会被 Android 10 的后台启动限制拦下，
+     * 所以没生效时改用前台中转界面（LaunchActivity OPEN_FOREST 模式）来发起深链。
+     */
+    private boolean openForest() {
+        ForestAccessibilityService s = svc();
+        String before = s == null ? "" : s.activePackage();
+        Logs.i("打开蚂蚁森林（深链，当前前台：" + describePkg(before) + "）");
+        launchDeepLink();
+        if (waitForestVisible(6500)) {
+            Logs.i("已用深链进入蚂蚁森林");
+            return true;
+        }
+        Logs.i("深链未生效，尝试通过前台中转界面打开");
+        try {
+            Intent t = new Intent(ctx, LaunchActivity.class);
+            t.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            t.putExtra(LaunchActivity.EXTRA_MODE, LaunchActivity.MODE_OPEN_FOREST);
+            ctx.startActivity(t);
+        } catch (Throwable e) {
+            Logs.i("前台中转启动异常: " + e);
+        }
+        if (waitForestVisible(6500)) {
+            Logs.i("已通过前台中转进入蚂蚁森林");
+            return true;
+        }
+        Logs.i("打开蚂蚁森林失败（当前前台：" + describePkg(s == null ? "" : s.activePackage()) + "）");
         return false;
     }
 
     private boolean ensureForest() {
-        ForestAccessibilityService s = svc();
-        if (s == null) {
-            return false;
+        if (looksLikeForestPage()) {
+            return true;
         }
-        for (int i = 0; i < 3; i++) {
-            if (s.isForestPage()) {
-                return true;
-            }
-            Logs.i("当前不在蚂蚁森林（" + s.activePackage() + "），回退");
-            s.back();
-            sleep(1500);
-        }
-        openForest();
-        sleep(8000);
-        return s.isForestPage();
+        return openForest() && waitForestVisible(2000);
     }
+
+    // ------------------------------------------------------------ 页面状态
 
     /**
      * 森林首页是否真的可操作（没被宣传页/活动页盖住）。
-     *
-     * 判据只看**画面证据**：在支付宝里，且能识别到首页的两个画布元素之一
-     * （右下「找能量」药丸 或 底部「领奖励」圆钮）。全屏宣传页把整页盖住时这两个都找不到。
-     *
-     * 刻意不再依赖 forestTitle()：无障碍树抖动时它经常返回 null，
-     * 用标题判断会把"在森林页但被弹窗盖住"误判成"离开森林"，然后一路按返回把人踢出去。
+     * 判据只看画面证据：在支付宝里，且能识别到首页的两个画布元素之一（「找能量」药丸 或「领奖励」圆钮）。
      */
     private boolean isForestHome() {
         ForestAccessibilityService s = svc();
-        if (s == null || !s.activePackage().contains("Alipay")) {
+        if (s == null || !inAlipayPkg(s.activePackage())) {
             return false;
         }
         Bitmap bmp = ScreenCaptureService.grab();
@@ -255,17 +340,12 @@ public class ForestEngine implements Runnable {
     }
 
     /**
-     * 确保停在可操作的森林首页。
+     * 确保停在可操作的森林首页（带宣传页/弹窗处理）。
      *
-     * 每轮先判断"到底卡在哪"，再对症处理：
-     *  - 连森林页都不是（被带到支付宝首页/其它活动页）→ 返回一次，还不行就重新用深链打开森林；
-     *  - 在森林页但首页元素被盖住（宣传页/活动弹窗）→ 只点白名单按钮（关闭/跳过/我知道了…）。
-     *
-     * 真机教训（2026-12-30 07:57，锁屏+支付宝已关闭实测）：
-     *  1) 把"不在森林页"当成"被弹窗挡住"，在支付宝页面上点 Close 图标把人踢出了支付宝；
-     *  2) 闹钟广播给的的后台启动豁免只有几秒，之后从后台 ctx.startActivity 拉不起支付宝
-     *     （EMUI: App targets O+, restricted），恢复循环每 10 秒空转一次。
-     * 所以：深链重开最多试 2 次；仍不成功就放弃该阶段（跳过），让任务继续，绝不无限循环。
+     * 规则：
+     *  - 不在支付宝：先按返回（通常能退回支付宝）；退不回再回桌面走深链；
+     *  - 在支付宝但不在蚂蚁森林：深链重开（最多 2 次）；
+     *  - 在蚂蚁森林但首页元素被盖住：只用安全白名单关弹窗，关不掉按返回；绝不盲点右上角。
      */
     private boolean ensureForestHome(String where) {
         ForestAccessibilityService s = svc();
@@ -280,34 +360,45 @@ public class ForestEngine implements Runnable {
                 }
                 return true;
             }
-            if (!s.activePackage().contains("Alipay")) {
+            String pkg = s.activePackage();
+            if (!inAlipayPkg(pkg)) {
+                if (pkg.isEmpty()) {
+                    sleep(400);
+                    continue;
+                }
+                Logs.i("[" + where + "] 当前不在支付宝（" + pkg + "），先按返回");
+                s.back();
+                sleep(1200);
+                if (waitInAlipay(1500)) {
+                    continue;
+                }
                 if (reopenTries >= 2) {
-                    Logs.i("[" + where + "] 深链重开 " + reopenTries + " 次都没能回到支付宝，"
-                            + "放弃该阶段（后台启动受系统限制）");
+                    Logs.i("[" + where + "] 深链重开 " + reopenTries + " 次都没能回到支付宝，放弃该阶段");
                     return false;
                 }
                 reopenTries++;
-                Logs.i("[" + where + "] 已跳出支付宝（" + s.activePackage() + "），第 "
-                        + reopenTries + " 次尝试深链重开");
+                s.home();
+                sleep(600);
                 openForest();
-                sleep(9000);
                 continue;
             }
+            // 仍在支付宝里
             if (s.closePopups()) {
                 sleep(1200);
                 continue;
             }
-            if (round % 2 == 1) {
-                Logs.i("[" + where + "] 没找到关闭按钮，按返回");
-                s.back();
-                sleep(1500);
-            } else {
-                int x = Math.round(Config.popupSkipX * scaleX);
-                int y = Math.round(Config.popupSkipY * scaleY);
-                Logs.i("[" + where + "] 试点右上角跳过兜底坐标 @" + x + "," + y);
-                s.tap(x, y);
-                sleep(1500);
+            if (!looksLikeForestPage()) {
+                if (reopenTries >= 2) {
+                    Logs.i("[" + where + "] 不在蚂蚁森林且重开无效，放弃该阶段");
+                    return false;
+                }
+                reopenTries++;
+                openForest();
+                continue;
             }
+            Logs.i("[" + where + "] 首页元素被挡住，按返回尝试关闭弹层");
+            s.back();
+            sleep(1500);
         }
         boolean ok = isForestHome();
         if (!ok) {
@@ -316,24 +407,152 @@ public class ForestEngine implements Runnable {
         return ok;
     }
 
-    /** 回到「自己的」森林（好友页标题形如 "xxx's Ant Forest"）。 */
-    private boolean ensureOwnForest() {
+    /** 确认仍在蚂蚁森林页面（容忍无障碍树抖动：标题读不到时用画面证据判断）。 */
+    private boolean ensureForestPage(String where) {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return false;
         }
         for (int i = 0; i < 3 && running; i++) {
+            String pkg = s.activePackage();
+            if (!inAlipayPkg(pkg)) {
+                if (pkg.isEmpty()) {
+                    sleep(400);
+                    continue;
+                }
+                Logs.i("[" + where + "] 已跳出支付宝（" + pkg + "），按返回");
+                s.back();
+                sleep(1200);
+                continue;
+            }
             String t = s.forestTitle();
-            if (t != null && !t.contains("'s Ant Forest")) {
+            if (t != null) {
+                if (t.contains("Ant Forest")) {
+                    return true;
+                }
+                Logs.i("[" + where + "] 标题不是蚂蚁森林（" + t + "），返回");
+                s.back();
+                sleep(1500);
+                continue;
+            }
+            // 标题读不到（无障碍抖动）：看画面有没有森林元素，有就按仍在森林处理
+            if (looksLikeForestPage()) {
                 return true;
             }
-            Logs.i("当前在好友森林（" + t + "），返回自己的森林");
-            s.back();
-            sleep(2000);
+            sleep(400);
         }
-        openForest();
-        sleep(8000);
-        return s.isForestPage() && !s.isFriendForest();
+        return looksLikeForestPage();
+    }
+
+    /** 自己的森林首页：画面能看到「领奖励」圆钮且没有「一键收」（有「一键收」说明在好友森林）。 */
+    private boolean isOwnForestHome() {
+        ForestAccessibilityService s = svc();
+        if (s == null || !inAlipayPkg(s.activePackage())) {
+            return false;
+        }
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return false;
+        }
+        boolean reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+        boolean oneKey = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+        bmp.recycle();
+        return reward && !oneKey;
+    }
+
+    private boolean looksLikeFriendForest() {
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return false;
+        }
+        boolean oneKey = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+        boolean reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+        bmp.recycle();
+        return oneKey && !reward;
+    }
+
+    /**
+     * 回到「自己的森林首页」（或已打开的奖励面板）。抽奖 / 领奖励前调用。
+     */
+    private boolean ensureOwnForestHome(String where) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        int reopenTries = 0;
+        for (int round = 1; round <= 5 && running; round++) {
+            String pkg = s.activePackage();
+            if (!inAlipayPkg(pkg)) {
+                if (pkg.isEmpty()) {
+                    sleep(400);
+                    continue;
+                }
+                Logs.i("[" + where + "] 不在支付宝（" + pkg + "），按返回尝试回到支付宝");
+                s.back();
+                sleep(1200);
+                if (waitInAlipay(1500)) {
+                    continue;
+                }
+                if (reopenTries >= 2) {
+                    Logs.i("[" + where + "] 回不到支付宝，放弃");
+                    return false;
+                }
+                reopenTries++;
+                s.home();
+                sleep(600);
+                openForest();
+                continue;
+            }
+            if (isOwnForestHome()) {
+                return true;
+            }
+            if (isRewardPanelOpen(s)) {
+                return true;
+            }
+            String t = s.forestTitle();
+            if (t != null) {
+                if (t.contains("'s Ant Forest")) {
+                    Logs.i("[" + where + "] 当前在好友森林，返回自己的森林");
+                    s.back();
+                    sleep(1600);
+                    continue;
+                }
+                if (t.contains("Ant Forest")) {
+                    // 蚂蚁森林里的其它页面（活动页/森林寻宝等）：先尝试安全关闭，再返回
+                    if (s.closePopups()) {
+                        sleep(1000);
+                        continue;
+                    }
+                    Logs.i("[" + where + "] 在蚂蚁森林的其它页面（" + t + "），按返回");
+                    s.back();
+                    sleep(1500);
+                    continue;
+                }
+            } else if (looksLikeFriendForest()) {
+                Logs.i("[" + where + "] 画面显示在好友森林，返回");
+                s.back();
+                sleep(1500);
+                continue;
+            }
+            if (s.closePopups()) {
+                sleep(1000);
+                continue;
+            }
+            if (reopenTries < 2) {
+                reopenTries++;
+                Logs.i("[" + where + "] 不在自己的森林（标题=" + t + "），深链重开");
+                openForest();
+                sleep(1200);
+                continue;
+            }
+            s.back();
+            sleep(1500);
+        }
+        boolean ok = isOwnForestHome() || isRewardPanelOpen(s);
+        if (!ok) {
+            Logs.i("[" + where + "] 没能回到自己的森林首页");
+        }
+        return ok;
     }
 
     private void sleep(long ms) {
@@ -348,7 +567,7 @@ public class ForestEngine implements Runnable {
         }
     }
 
-    /** 存一帧到外部私有目录，便于事后核对识别效果。 */
+    /** 存一帧调试图（JPEG，体积约为 PNG 的 1/8；只保留最近 maxDebugFrames 张，自动清理最旧的）。 */
     private void saveFrame(String tag) {
         if (!Config.saveDebugFrames) {
             return;
@@ -365,14 +584,39 @@ public class ForestEngine implements Runnable {
             if (!dir.exists()) {
                 dir.mkdirs();
             }
-            File f = new File(dir, tag + "_" + System.currentTimeMillis() + ".png");
+            File f = new File(dir, tag + "_" + System.currentTimeMillis() + ".jpg");
             FileOutputStream fos = new FileOutputStream(f);
-            bmp.compress(Bitmap.CompressFormat.PNG, 90, fos);
+            bmp.compress(Bitmap.CompressFormat.JPEG, 80, fos);
             fos.close();
-            Logs.i("存帧 " + f.getName());
+            trimFrames(dir);
         } catch (Throwable ignored) {
         } finally {
             bmp.recycle();
+        }
+    }
+
+    private void trimFrames(File dir) {
+        try {
+            File[] files = dir.listFiles();
+            if (files == null) {
+                return;
+            }
+            List<File> all = new ArrayList<>(Arrays.asList(files));
+            int max = Math.max(4, Config.maxDebugFrames);
+            if (all.size() <= max) {
+                return;
+            }
+            all.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            int remove = all.size() - max;
+            for (int i = 0; i < remove; i++) {
+                // 只清理本应用生成的帧文件（含旧版本留下的 .png）
+                String n = all.get(i).getName();
+                if (n.endsWith(".jpg") || n.endsWith(".png")) {
+                    //noinspection ResultOfMethodCallIgnored
+                    all.get(i).delete();
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -423,7 +667,7 @@ public class ForestEngine implements Runnable {
                 s.tap(b.x, b.y);
                 ballTaps++;
                 sleep(Config.tapIntervalMs + 150);
-                if (!s.isForestPage()) {
+                if (!looksLikeForestPage()) {
                     Logs.i("[自己] 被带离森林页，拉黑该位置并回退");
                     blockedAreas.add(new Rect(b.x - 90, b.y - 90, b.x + 90, b.y + 90));
                     if (!ensureForest()) {
@@ -467,29 +711,36 @@ public class ForestEngine implements Runnable {
 
     // ------------------------------------------------------------ 好友
 
+    private static final int FE_NOT_FOUND = 0;
+    private static final int FE_SWITCHED = 1;
+    private static final int FE_NO_SWITCH = 2;
+
     /**
-     * 好友能量：完全按"按钮状态"驱动，不再靠固定的好友数/固定点击次数。
+     * 好友能量：完全按"按钮状态 + 页面是否切换"驱动，不再靠固定的好友数/固定点击次数。
      *
      *   有「一键收」           → 继续点，直到按钮消失
      *   「一键收」消失         → 点「找能量」去下一位好友
-     *   点完还没有「一键收」   → 好友能量收光了 → 停止（本轮结束标志）
+     *   点完页面不再切换、也没有「一键收」 → 好友能量收光 → 停止（本轮结束标志）
+     *
+     * 注意：点「找能量」后如果页面没切换，绝不能乱点别处（旧版会去点关闭图标，
+     * 把整个蚂蚁森林关掉、退回支付宝首页，然后在首页乱点拉起外部 App）。
      */
     private void collectFriends() {
         ForestAccessibilityService s = svc();
         if (s == null) {
             return;
         }
-        Logs.i("[好友] 规则：有「一键收」就收，收到按钮消失 → 点「找能量」；"
-                + "点完仍无「一键收」即判定好友能量收光，结束");
+        Logs.i("[好友] 规则：有「一键收」就收，收到按钮消失 → 点「找能量」去下一家；"
+                + "点了「找能量」页面不再切换且没有「一键收」→ 判定收光并停止");
 
-        // 从自己的森林点一次「找能量」进入第一位好友
-        if (!clickFindEnergy()) {
+        int r0 = clickFindEnergy("好友·进入");
+        if (r0 == FE_NOT_FOUND) {
             Logs.i("[好友] 点不到「找能量」，跳过好友收取");
             return;
         }
-        if (!waitOneKeyAppear()) {
-            Logs.i("[好友] 进入好友页后没有「一键收」：好友能量已收光，结束好友收取");
-            ensureForest();
+        if (r0 == FE_NO_SWITCH && findOneKey() == null) {
+            Logs.i("[好友] 点「找能量」后页面没有切换，也没有「一键收」→ 好友能量已收光，跳过好友收取");
+            ensureOwnForestHome("好友结束");
             return;
         }
 
@@ -498,12 +749,10 @@ public class ForestEngine implements Runnable {
         int tapsTotal = 0;
         while (running && friends < Config.friendRounds) {
             friends++;
-            // 0) 每轮开始先确认还在森林页（被活动页带走就先退回来）
             if (!ensureForestPage("好友" + friends)) {
                 Logs.i("[好友] 当前不在森林页且回不去，结束好友收取");
                 break;
             }
-            // 1) 有「一键收」就一直收，直到它消失
             int taps = collectOneKeyUntilGone(friends);
             tapsTotal += taps;
             if (taps > 0) {
@@ -513,26 +762,29 @@ public class ForestEngine implements Runnable {
             }
             saveFrame("friend" + friends + "_done");
 
-            // 2)「一键收」消失之后才点「找能量」
-            if (!clickFindEnergy()) {
+            int res = clickFindEnergy("好友" + friends);
+            if (res == FE_NOT_FOUND) {
                 Logs.i("[好友] 「找能量」不可用，结束好友收取");
                 break;
             }
-
-            // 3) 点完「找能量」仍没有「一键收」→ 好友能量收光 → 停止标志
-            if (!waitOneKeyAppear()) {
-                Logs.i("[好友] 点「找能量」后没有出现「一键收」"
+            if (res == FE_NO_SWITCH) {
+                // 没切换：先看看是不是动画/加载慢，页面上还有「一键收」就继续收当前好友
+                if (findOneKey() != null) {
+                    Logs.i("[好友" + friends + "] 页面未切换但仍有「一键收」，继续处理当前好友");
+                    continue;
+                }
+                Logs.i("[好友] 点「找能量」后页面不再切换，也没有「一键收」"
                         + " → 好友能量已收光，停止好友收取");
                 break;
             }
-            Logs.i("[好友" + friends + "] 下一位好友有能量，继续");
+            Logs.i("[好友" + friends + "] 已切到下一位好友");
         }
         if (friends >= Config.friendRounds) {
             Logs.i("[好友] 已达安全上限 " + Config.friendRounds + " 位，结束好友收取");
         }
         Logs.i("[好友] 结束：共 " + friends + " 位，有能量 " + withEnergy
                 + " 位，共点「一键收」" + tapsTotal + " 次");
-        ensureForest();
+        ensureOwnForestHome("好友结束");
     }
 
     /** 截图找「一键收」按钮中心；不存在（已收完）返回 null。 */
@@ -546,43 +798,96 @@ public class ForestEngine implements Runnable {
         return p;
     }
 
+    private int[] grabSig() {
+        Bitmap b = ScreenCaptureService.grab();
+        if (b == null) {
+            return null;
+        }
+        int[] sig = Pixels.signature(b);
+        b.recycle();
+        return sig;
+    }
+
+    /** 定位「找能量」药丸（最多重试 4 次；不盲点固定坐标，避免误入活动页）。 */
+    private Point locateFindEnergy() {
+        for (int k = 0; k < 4 && running; k++) {
+            Bitmap bmp = ScreenCaptureService.grab();
+            if (bmp != null) {
+                Point p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
+                bmp.recycle();
+                if (p != null) {
+                    return p;
+                }
+            }
+            sleep(600);
+        }
+        return null;
+    }
+
     /**
-     * 确认还在森林页。
+     * 点「找能量」切到下一位好友。
      *
-     * 判定要容忍无障碍树抖动：`forestTitle()` 读不到时返回 null（服务被系统短暂解绑就会出现），
-     * 早期把它当成"已离开森林"直接按返回，结果把人踢到支付宝首页甚至活动页
-     * —— 这正是"收好友能量却跑到森林寻宝"的根源之一。现在只有**明确证据**才回退：
-     *   1) 当前不是支付宝 → 返回；
-     *   2) 标题存在且不含 "Ant Forest" → 返回；
-     *   3) 标题读不到 → 多读几次，仍读不到就按"还在森林"处理，绝不按返回。
+     * @return {@link #FE_NOT_FOUND} 没识别到按钮；{@link #FE_SWITCHED} 已切到下一位；
+     *         {@link #FE_NO_SWITCH} 点出去了但页面没切换（可能已到尽头）
      */
-    private boolean ensureForestPage(String where) {
+    private int clickFindEnergy(String where) {
         ForestAccessibilityService s = svc();
         if (s == null) {
-            return false;
+            return FE_NOT_FOUND;
         }
-        String pkg = s.activePackage();
-        if (!pkg.contains("Alipay")) {
-            Logs.i("[" + where + "] 已跳出支付宝（" + pkg + "），返回");
-            s.back();
-            sleep(1500);
-            return s.isForestPage() || ensureForest();
+        if (!ensureForestPage(where)) {
+            Logs.i("[" + where + "] 不在森林页，放弃点「找能量」");
+            return FE_NOT_FOUND;
         }
-        for (int i = 0; i < 3; i++) {
-            String t = s.forestTitle();
-            if (t != null) {
-                if (t.contains("Ant Forest")) {
-                    return true;
+        int[] beforeSig = grabSig();
+        int tries = Math.max(1, Config.findEnergyTries);
+        for (int attempt = 1; attempt <= tries && running; attempt++) {
+            Point p = locateFindEnergy();
+            if (p == null) {
+                Logs.i("[" + where + "] 第" + attempt + "次没识别到「找能量」按钮（不盲点，避免误入活动页）");
+                if (s.closePopups()) {
+                    sleep(800);
                 }
-                Logs.i("[" + where + "] 标题不是蚂蚁森林（" + t + "），返回");
-                s.back();
-                sleep(1500);
-                return s.isForestPage() || ensureForest();
+                continue;
             }
-            sleep(500);
+            Logs.i("[" + where + "] 定位到「找能量」@" + p.x + "," + p.y + "，点击");
+            if (!s.tap(p.x, p.y)) {
+                Logs.i("「找能量」手势下发失败");
+                continue;
+            }
+            // 等页面切换：出现好友标题 / 出现「一键收」/ 画面明显变化（连续两帧）
+            long end = System.currentTimeMillis() + 7000;
+            int changed = 0;
+            while (System.currentTimeMillis() < end && running) {
+                sleep(450);
+                String pkg = s.activePackage();
+                if (!pkg.isEmpty() && !inAlipayPkg(pkg)) {
+                    Logs.i("[" + where + "] 点「找能量」后跳出了支付宝（" + pkg + "）");
+                    break;
+                }
+                if (findOneKey() != null || s.isFriendForest()) {
+                    Logs.i("[" + where + "] 已进入好友森林：" + s.forestTitle());
+                    return FE_SWITCHED;
+                }
+                int[] now = grabSig();
+                float d = Pixels.signatureDiff(beforeSig, now);
+                if (d > 0.12f) {
+                    changed++;
+                    if (changed >= 2) {
+                        Logs.i("[" + where + "] 画面已切换（差异 "
+                                + String.format(Locale.US, "%.3f", d) + "）");
+                        return FE_SWITCHED;
+                    }
+                } else {
+                    changed = 0;
+                }
+            }
+            Logs.i("[" + where + "] 第" + attempt + "次点「找能量」后页面没有切换（标题："
+                    + s.forestTitle() + "）");
+            saveFrame("find_energy_no_switch");
+            return FE_NO_SWITCH;
         }
-        Logs.i("[" + where + "] 标题读不到（无障碍抖动），按仍在森林页处理，不回退");
-        return true;
+        return FE_NO_SWITCH;
     }
 
     /** 反复点「一键收」直到按钮消失（连续两帧都找不到才算消失）。返回点击次数。 */
@@ -595,9 +900,8 @@ public class ForestEngine implements Runnable {
         int miss = 0;
         int guard = Math.max(1, Config.oneKeyTaps);
         while (running && taps < guard) {
-            // 只在森林页上操作：不在就先退回来，避免在活动页上乱点
-            if (!ensureForestPage("好友" + friendIndex)) {
-                Logs.i("[好友" + friendIndex + "] 回不到森林页，结束这一位的收取");
+            if (!inAlipay()) {
+                Logs.i("[好友" + friendIndex + "] 已跳出支付宝，结束这一位的收取");
                 break;
             }
             Point p = findOneKey();
@@ -615,9 +919,9 @@ public class ForestEngine implements Runnable {
             taps++;
             ballTaps++;
             sleep(1500);
-            if (!s.isForestPage()) {
-                // 万一「一键收」旁边就是活动入口，点完发现被带走了，立刻退回
-                ensureForestPage("好友" + friendIndex + "·点击后");
+            if (!inAlipay()) {
+                Logs.i("[好友" + friendIndex + "] 点击后跳出了支付宝");
+                break;
             }
         }
         if (taps > 0) {
@@ -626,241 +930,7 @@ public class ForestEngine implements Runnable {
         return taps;
     }
 
-    /**
-     * 等「一键收」出现（用于判断点完「找能量」后是否还有好友能量）。
-     *
-     * 页面守卫只在开始前做一次：进入等待循环后页面不会自己乱跳，
-     * 每轮重复守卫既会打印误导日志（"先退回"却没退），又会因为
-     * ensureForestPage 的多次重读把每次采样拖长 1.5 秒。
-     */
-    private boolean waitOneKeyAppear() {
-        if (!ensureForestPage("等一键收")) {
-            return false;
-        }
-        for (int i = 0; i < Config.oneKeyWaitTries && running; i++) {
-            if (i > 0) {
-                sleep(Config.oneKeyWaitGap);
-            }
-            if (findOneKey() != null) {
-                Logs.i("「一键收」已出现（第 " + (i + 1) + " 次采样）");
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 点一次「找能量」进入下一位好友。
-     *
-     * 关键约束：**只在真的识别到「找能量」药丸按钮时才点击**。
-     * 旧版定位失败时用固定坐标 (936,1572) 兜底，那个位置在部分页面上正好是
-     * 「森林寻宝」等活动入口，于是"收好友能量"会莫名其妙跳到寻宝页 —— 这里彻底去掉盲点。
-     *
-     * @return true 表示点击已经发出去（是否真的切到下一位好友，由调用方的 waitOneKeyAppear 判定）
-     */
-    private boolean clickFindEnergy() {
-        ForestAccessibilityService s = svc();
-        if (s == null) {
-            return false;
-        }
-        if (!ensureForestPage("找能量")) {
-            Logs.i("不在森林页，放弃点「找能量」");
-            return false;
-        }
-        boolean tapped = false;
-        int tries = Math.max(1, Config.findEnergyTries);
-        for (int attempt = 1; attempt <= tries && running; attempt++) {
-            Point p = null;
-            for (int k = 0; k < 4 && p == null && running; k++) {
-                Bitmap bmp = ScreenCaptureService.grab();
-                if (bmp != null) {
-                    p = Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight());
-                    bmp.recycle();
-                }
-                if (p == null) {
-                    sleep(700);
-                }
-            }
-            if (p == null) {
-                Logs.i("第" + attempt + "次没识别到「找能量」按钮（不盲点，避免误入活动页）");
-                if (s.dismissPopups()) {
-                    sleep(800);
-                }
-                continue;
-            }
-            Logs.i("定位到「找能量」@" + p.x + "," + p.y);
-            if (!s.tap(p.x, p.y)) {
-                Logs.i("「找能量」手势下发失败");
-                continue;
-            }
-            tapped = true;
-            for (int w = 0; w < 5 && running; w++) {
-                sleep(900);
-                if (s.isFriendForest() || findOneKey() != null) {
-                    Logs.i("已进入好友森林：" + s.forestTitle());
-                    return true;
-                }
-            }
-            Logs.i("第" + attempt + "次点「找能量」后页面未切换（标题：" + s.forestTitle() + "）");
-            if (!ensureForestPage("找能量·点击后")) {
-                return tapped;
-            }
-            if (s.dismissPopups()) {
-                Logs.i("已关闭挡路弹窗，再试一次");
-                sleep(1200);
-            }
-        }
-        return tapped;
-    }
-
     // ------------------------------------------------------------ 领奖励
-
-    /**
-     * 奖励面板：② ③ 两个开关互不影响。
-     *   ② 每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
-     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内
-     * 抽奖（④）不在这里 —— 真实入口是森林首页右上角「1t」挂件，见 collectDrawActivity()。
-     * 两个都关时本方法不会被调用（见 run()）。
-     */
-    private void collectRewards() {
-        ForestAccessibilityService s = svc();
-        if (s == null) {
-            return;
-        }
-        final boolean daily = Config.collectRewards;
-        final boolean activity = Config.browseTasks;
-        Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
-                + "，支付宝内活动=" + (activity ? "做" : "不做"));
-
-        // 「领奖励」只在"自己的"森林里有，先回到自己的森林
-        if (!ensureOwnForest()) {
-            // 无障碍树有时读不到标题（服务被短暂解绑），但这不该挡住奖励环节：
-            // 直接重新打开森林、按坐标点「领奖励」圆钮，面板能开就继续。
-            Logs.i("标题识别失败，重新打开森林后直接按坐标尝试打开奖励面板");
-            openForest();
-            sleep(10000);
-        }
-        ensureForestHome("领奖励前");
-        boolean opened = openRewardPanel(s);
-        saveFrame("10_reward_panel");
-        if (!opened) {
-            Logs.i("奖励面板没打开，跳过奖励环节");
-            return;
-        }
-
-        java.util.Set<String> skipped = new java.util.HashSet<>();
-        java.util.Set<String> handled = new java.util.HashSet<>();
-        int claimed = 0;
-        int browsed = 0;
-        int skippedOutside = 0;
-        int scrolls = 0;
-        int vitalityBefore = s.readNumberBelow("活力值");
-        for (int i = 0; i < 16 && running; i++) {
-            AccessibilityNodeInfo picked = null;
-            String label = null;
-            String key = null;
-            int kind = KIND_NONE;
-            for (AccessibilityNodeInfo n : s.findClickable("领取", "去看看", "逛一逛", "去参与")) {
-                String l = ForestAccessibilityService.label(n);
-                if (l.contains("已领取") || l.contains("已参与") || l.contains("淘宝")
-                        || skipped.contains(l)) {
-                    continue;
-                }
-                int k2 = classify(l);
-                if (k2 == KIND_CLAIM && !daily) {
-                    continue;   // 关掉「每日奖励」：领取类一律不动
-                }
-                if (k2 == KIND_BROWSE && !activity) {
-                    continue;   // 关掉「站内活动」：浏览类一律不动
-                }
-                Rect rr = new Rect();
-                n.getBoundsInScreen(rr);
-                // 同一行（按纵向位置分桶）只处理一次，避免重复点同一项
-                String k = l + "#" + (rr.centerY() / 60);
-                if (handled.contains(k)) {
-                    continue;
-                }
-                picked = n;
-                label = l;
-                key = k;
-                kind = k2;
-                break;
-            }
-            if (picked == null) {
-                // 列表可能需要往下滚才有更多活动
-                if (scrolls < 3) {
-                    scrolls++;
-                    Logs.i("当前屏没有可做的了，上滑第 " + scrolls + " 屏继续找");
-                    s.swipe(540, 1900, 540, 1100, 400);
-                    sleep(1500);
-                    continue;
-                }
-                Logs.i("没有更多可处理的奖励项");
-                break;
-            }
-            handled.add(key);
-            Rect r = new Rect();
-            picked.getBoundsInScreen(r);
-            Logs.i("点奖励项（" + kindName(kind) + "）："
-                    + label + " @" + r.centerX() + "," + r.centerY());
-            s.click(picked);
-            sleep(1600);
-
-            String pkg = s.activePackage();
-            if (!pkg.contains("Alipay")) {
-                Logs.i("该项跳出支付宝（" + pkg + "），立即返回并跳过");
-                skipped.add(label);
-                skippedOutside++;
-                s.back();
-                sleep(1300);
-                if (!s.activePackage().contains("Alipay")) {
-                    s.home();
-                    sleep(1000);
-                }
-                if (!ensureOwnForest() || !openRewardPanel(s)) {
-                    return;
-                }
-                continue;
-            }
-
-            if (kind == KIND_CLAIM) {
-                claimed++;
-                // 领取类按钮理论上就地到账、不跳转；万一被带进活动页（森林寻宝等），退回并拉黑
-                if (!s.isForestPage() && s.activePackage().contains("Alipay")) {
-                    Logs.i("「领取」把页面带走了（标题：" + s.forestTitle() + "），返回并跳过该项");
-                    skipped.add(label);
-                    s.back();
-                    sleep(1300);
-                    if (!ensureOwnForest() || !openRewardPanel(s)) {
-                        return;
-                    }
-                }
-            } else {
-                // ③ 站内活动：只浏览
-                browsed++;
-                sleep(4000);
-                s.back();
-                sleep(1500);
-                if (!s.isForestPage()) {
-                    s.back();
-                    sleep(1500);
-                }
-                if (!ensureOwnForest() || !openRewardPanel(s)) {
-                    return;
-                }
-            }
-        }
-        int vitalityAfter = s.readNumberBelow("活力值");
-        String delta = (vitalityBefore >= 0 && vitalityAfter >= 0)
-                ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
-                    + "（+" + (vitalityAfter - vitalityBefore) + "）")
-                : "";
-        Logs.i("[奖励] 每日奖励 " + claimed + " 次，站内活动 " + browsed
-                + " 条，站外跳过 " + skippedOutside + " 条" + delta);
-
-        s.clickFirst("关闭奖励弹窗");
-        sleep(1200);
-    }
 
     /** 奖励面板条目只有两类：领取(②) / 浏览(③)。抽奖不在此面板，见 collectDrawActivity()。 */
     private static final int KIND_NONE = -1;
@@ -881,258 +951,40 @@ public class ForestEngine implements Runnable {
             return false;
         }
         return !label.contains("去看看") && !label.contains("逛一逛")
-                && !label.contains("去参与") && !label.contains("去抽奖");
+                && !label.contains("去参与") && !label.contains("去抽奖")
+                && !label.contains("去逛逛");
     }
 
-    // ------------------------------------------------------------ ④ 去抽奖
+    private static final class RewardTask {
+        String title = "";
+        String label = "";
+        int kind;
+        int cx;
+        int cy;
+        String key = "";
+        long dwellMs;
+    }
 
-    /**
-     * ④ 去抽奖：真实入口是**森林首页右上角的「1t」挂件**（红色角标显示剩余次数，下面写「还剩 N 天」），
-     * 点进去是一个画布渲染的抽奖页（"还有 N 次机会" + 大黄按钮"立即抽奖 / 去抽奖"）。
-     *
-     * 两条真机约束（2026-12-29 23:01 实测）：
-     *  1) **每个皮肤是独立的机会池**：切到「冰雪大世界」后又是「还有0次机会」，而且签到按钮重新出现；
-     *  2) 皮肤标签是画布画的，控件树里没有「装扮」这类文字，只能按位置点 + 用画面差异判断是否切换成功。
-     *
-     * 所以流程是：进页后先处理当前皮肤；再依次点候选标签位置，**只有画面真的变了**才认为切到了另一个皮肤，
-     * 然后同样处理。每个皮肤只做「每日签到」这一个任务（不点去兑换 / 去逛逛 / 去看看），再连抽到 0 次。
-     */
-    private void collectDrawActivity() {
-        ForestAccessibilityService s = svc();
+    private boolean isRewardPanelOpen(ForestAccessibilityService s) {
         if (s == null) {
-            return;
+            return false;
         }
-        if (!ensureOwnForest()) {
-            Logs.i("[抽奖] 回不到自己的森林，跳过");
-            return;
-        }
-        if (!ensureForestHome("去抽奖前")) {
-            Logs.i("[抽奖] 首页不可用（宣传页没退掉），跳过抽奖");
-            return;
-        }
-        saveFrame("20_forest_before_draw");
-        int entryX = Math.round(Config.drawEntryX * scaleX);
-        int entryY = Math.round(Config.drawEntryY * scaleY);
-        Logs.i("[抽奖] 点森林首页右上角「1t」挂件 @" + entryX + "," + entryY);
-        s.tap(entryX, entryY);
-        sleep(4000);
-
-        if (readDrawChances(s) < 0) {
-            Logs.i("[抽奖] 没读到「还有 N 次机会」，可能没进抽奖页，放弃（避免乱点）");
-            saveFrame("21_draw_page_fail");
-            if (!s.isForestPage()) {
-                s.back();
-                sleep(1500);
-            }
-            return;
-        }
-        saveFrame("22_draw_page");
-
-        int skins = 0;
-        // 1) 当前皮肤
-        skins++;
-        Logs.i("[抽奖] --- 皮肤 " + skins + "（当前显示）---");
-        doOneSkin(s, "当前");
-
-        // 2) 依次尝试候选标签位置，画面明显变化才算切到了另一个皮肤
-        for (int i = 0; i < Config.drawSkinTabs.length && running; i++) {
-            int tx = Math.round(Config.drawSkinTabs[i][0] * scaleX);
-            int ty = Math.round(Config.drawSkinTabs[i][1] * scaleY);
-            Bitmap before = ScreenCaptureService.grab();
-            Logs.i("[抽奖] 尝试切换皮肤：点 @ " + tx + "," + ty);
-            s.tap(tx, ty);
-            sleep(2500);
-            Bitmap after = ScreenCaptureService.grab();
-            float diff = (before != null && after != null)
-                    ? Pixels.diffRatio(before, after, 8, 0.12f, 0.55f) : 1f;
-            if (before != null) {
-                before.recycle();
-            }
-            if (after != null) {
-                after.recycle();
-            }
-            Logs.i("[抽奖] 画面差异 " + String.format(java.util.Locale.US, "%.3f", diff));
-            if (diff < Config.drawSkinSwitchDiff) {
-                Logs.i("[抽奖] 画面没变，说明没有第二个皮肤（或已是该皮肤）");
-                continue;
-            }
-            if (readDrawChances(s) < 0) {
-                Logs.i("[抽奖] 切换后读不到次数，跳过这个皮肤");
-                continue;
-            }
-            skins++;
-            if (skins > Config.drawMaxSkins) {
-                Logs.i("[抽奖] 已处理 " + Config.drawMaxSkins + " 个皮肤，停止");
-                break;
-            }
-            Logs.i("[抽奖] --- 皮肤 " + skins + "（已切换）---");
-            doOneSkin(s, "切换后");
-        }
-        Logs.i("[抽奖] 共处理 " + skins + " 个皮肤");
-        saveFrame("24_draw_all_done");
-        leaveDrawPage(s);
-    }
-
-    /**
-     * 处理当前皮肤：只做「每日签到」→ 连点大黄按钮抽到 0 次。
-     */
-    private void doOneSkin(ForestAccessibilityService s, String tag) {
-        int before = readDrawChances(s);
-        Logs.i("[抽奖] " + tag + "：进入时剩余 " + (before < 0 ? "未知" : before + " 次"));
-        // 只做每日签到（其它任务一律不点）
-        if (tapDailySignIn(s)) {
-            sleep(3000);
-            // 签到后 +1 次机会，但页面刷新有延迟：轮询几次，等到次数变化再继续
-            int after = -1;
-            for (int i = 0; i < 5 && running; i++) {
-                sleep(1500);
-                after = readDrawChances(s);
-                if (after > 0) {
-                    break;
-                }
-            }
-            Logs.i("[抽奖] " + tag + "：签到后剩余 " + (after < 0 ? "未知" : after + " 次"));
-        } else {
-            Logs.i("[抽奖] " + tag + "：没有可点的「签到」（今天已签过）");
-        }
-        int chances = readDrawChances(s);
-        if (chances == 0) {
-            Logs.i("[抽奖] " + tag + "：0 次机会，不抽");
-            return;
-        }
-        int taps = 0;
-        for (int round = 1; round <= 6 && running; round++) {
-            chances = readDrawChances(s);
-            if (chances == 0) {
-                break;
-            }
-            Point p = findBigYellowButton();
-            if (p == null) {
-                p = new Point(Math.round(Config.drawPanelX * scaleX),
-                        Math.round(Config.drawPanelY * scaleY));
-                Logs.i("[抽奖] 没识别到大黄按钮，用参考坐标 " + p.x + "," + p.y);
-            } else {
-                Logs.i("[抽奖] 定位到大黄按钮 @" + p.x + "," + p.y);
-            }
-            s.tap(p.x, p.y);
-            taps++;
-            sleep(4000);
-            int after = readDrawChances(s);
-            Logs.i("[抽奖] " + tag + "：第 " + round + " 次抽奖后剩余 "
-                    + (after < 0 ? "未知" : after + " 次"));
-            if (after < 0) {
-                break;
-            }
-            if (after >= chances) {
-                Logs.i("[抽奖] " + tag + "：次数没有减少，判定抽完");
-                break;
-            }
-        }
-        Logs.i("[抽奖] " + tag + "：共点击 " + taps + " 次");
-    }
-
-    /**
-     * 只点「每日签到」那一行的「签到」按钮。
-     * 行标签是「每日签到」，按钮文案是「签到」；签过之后整行会消失。
-     */
-    private boolean tapDailySignIn(ForestAccessibilityService s) {
         for (AccessibilityNodeInfo n : s.textNodes()) {
-            String t = n.getText() == null ? "" : n.getText().toString().trim();
-            if (!t.equals("签到")) {
-                continue;
-            }
-            Rect r = new Rect();
-            n.getBoundsInScreen(r);
-            if (r.width() <= 0 || r.height() <= 0) {
-                continue;
-            }
-            if (s.tap(r.centerX(), r.centerY())) {
-                Logs.i("[抽奖] 已点「每日签到」@" + r.centerX() + "," + r.centerY());
+            String t = ForestAccessibilityService.label(n).trim();
+            if (t.contains("我的活力值") || t.contains("坚持绿色承诺")) {
                 return true;
             }
         }
         return false;
     }
 
-    /** 从抽奖页退回森林。 */
-    private void leaveDrawPage(ForestAccessibilityService s) {
-        s.back();
-        sleep(1500);
-        if (!s.isForestPage()) {
-            s.back();
-            sleep(1500);
-        }
-        if (!s.isForestPage()) {
-            ensureForest();
-        }
-        Logs.i("[抽奖] 已返回森林页");
-    }
-
-    /** 读「还有 N 次机会」；读不到返回 -1。 */
-    private int readDrawChances(ForestAccessibilityService s) {
-        if (s == null) {
-            return -1;
-        }
-        java.util.regex.Pattern p = java.util.regex.Pattern.compile("还有\\s*(\\d+)\\s*次机会");
-        for (AccessibilityNodeInfo n : s.textNodes()) {
-            String t = ForestAccessibilityService.label(n).replace(" ", "");
-            java.util.regex.Matcher m = p.matcher(t);
-            if (m.find()) {
-                try {
-                    return Integer.parseInt(m.group(1));
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        // 拆成三个节点的写法：还有 / 3 / 次机会
-        int anchorY = -1;
-        int anchorX = -1;
-        for (AccessibilityNodeInfo n : s.textNodes()) {
-            String t = ForestAccessibilityService.label(n).trim();
-            if (t.equals("还有") || t.startsWith("还有")) {
-                Rect r = new Rect();
-                n.getBoundsInScreen(r);
-                anchorY = r.centerY();
-                anchorX = r.centerX();
-                break;
-            }
-        }
-        if (anchorY < 0) {
-            return -1;
-        }
-        for (AccessibilityNodeInfo n : s.textNodes()) {
-            CharSequence cs = n.getText();
-            String t = cs == null ? "" : cs.toString().trim();
-            if (!t.matches("\\d{1,2}")) {
-                continue;
-            }
-            Rect r = new Rect();
-            n.getBoundsInScreen(r);
-            if (Math.abs(r.centerY() - anchorY) < 60 && r.centerX() > anchorX - 40) {
-                try {
-                    return Integer.parseInt(t);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        return -1;
-    }
-
-    /** 抽奖页下半部的大黄按钮（立即抽奖 / 去抽奖）。 */
-    private Point findBigYellowButton() {
-        Bitmap bmp = ScreenCaptureService.grab();
-        if (bmp == null) {
-            return null;
-        }
-        Point p = Pixels.findBigYellowButton(bmp, bmp.getWidth(), bmp.getHeight());
-        bmp.recycle();
-        return p;
-    }
-
-    /** 打开奖励面板（定位失败则用兜底坐标）。 */
+    /** 打开奖励面板（先看是否已打开；定位不到「领奖励」圆钮时不做盲点）。 */
     private boolean openRewardPanel(ForestAccessibilityService s) {
         if (s == null) {
             return false;
+        }
+        if (isRewardPanelOpen(s)) {
+            return true;
         }
         for (int attempt = 1; attempt <= 3 && running; attempt++) {
             Bitmap bmp = ScreenCaptureService.grab();
@@ -1142,22 +994,729 @@ public class ForestEngine implements Runnable {
             Point p = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight());
             bmp.recycle();
             if (p == null) {
-                p = new Point(Math.round(Config.rewardIconX * scaleX),
-                        Math.round(Config.rewardIconY * scaleY));
-                Logs.i("没定位到「领奖励」圆钮，用兜底坐标 " + p.x + "," + p.y);
-            } else {
-                Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
+                Logs.i("第" + attempt + "次没定位到「领奖励」圆钮");
+                sleep(900);
+                continue;
             }
+            Logs.i("定位到「领奖励」圆钮 @" + p.x + "," + p.y);
             s.tap(p.x, p.y);
-            for (int w = 0; w < 5 && running; w++) {
-                sleep(1200);
-                if (!s.findClickable("领取").isEmpty()) {
+            for (int w = 0; w < 6 && running; w++) {
+                sleep(1000);
+                if (isRewardPanelOpen(s)) {
                     return true;
                 }
             }
             Logs.i("第" + attempt + "次没打开奖励面板");
         }
+        return isRewardPanelOpen(s);
+    }
+
+    /**
+     * 奖励面板：② ③ 两个开关互不影响。
+     *   ② 每日奖励 = 面板里直接「领取」就入账的按钮（不离开面板）
+     *   ③ 站内活动 = 「去看看 / 逛一逛 / 去参与」，点进去必须仍在支付宝内；停留够时间后返回
+     *
+     * 业务规则：
+     *  - 点击后轮询前台包名（最长 3 秒）判断是否跳到外部 App（淘宝/闲鱼等）：
+     *    一旦跳出立即返回支付宝、重开面板，并把该活动标题记入「站外名单」——本次与后续运行都直接跳过；
+     *  - 行标题 + 按钮文案作为去重键，面板重开/滚动后也不会重复点同一项；
+     *  - 站内活动按文案里写的「浏览 N 秒」停留（没写就按 16 秒），期间若被跳转同样按站外处理。
+     */
+    private void collectRewards() {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return;
+        }
+        final boolean daily = Config.collectRewards;
+        final boolean activity = Config.browseTasks;
+        Logs.i("[奖励] 本次范围：每日奖励=" + (daily ? "做" : "不做")
+                + "，支付宝内活动=" + (activity ? "做" : "不做"));
+        rewardClaimed = 0;
+        rewardBrowsed = 0;
+        rewardSkippedOutside = 0;
+        rewardHandled.clear();
+        rewardBlocked.clear();
+        rewardBlocked.addAll(Prefs.externalTasks(ctx));
+        if (!rewardBlocked.isEmpty()) {
+            Logs.i("[奖励] 已记住的站外任务：" + rewardBlocked);
+        }
+
+        if (!ensureOwnForestHome("领奖励前")) {
+            Logs.i("[奖励] 回不到自己的森林首页，跳过奖励环节");
+            return;
+        }
+        if (!openRewardPanel(s)) {
+            Logs.i("[奖励] 奖励面板没打开，跳过奖励环节");
+            return;
+        }
+        saveFrame("10_reward_panel");
+
+        int vitalityBefore = s.readNumberBelow("活力值");
+        int scrolls = 0;
+        int iter = 0;
+        while (running && iter < 40) {
+            iter++;
+            RewardTask t = pickRewardTask(s, daily, activity);
+            if (t == null) {
+                if (scrolls < 4) {
+                    scrolls++;
+                    Logs.i("[奖励] 当前屏没有可做的了，上滑第 " + scrolls + " 屏继续找");
+                    s.swipe(540, 1900, 540, 1050, 420);
+                    sleep(1500);
+                    continue;
+                }
+                Logs.i("[奖励] 没有更多可处理的奖励项");
+                break;
+            }
+            rewardHandled.add(t.key);
+            Logs.i("[奖励] 点（" + kindName(t.kind) + "）："
+                    + (t.title.isEmpty() ? "" : t.title + " / ") + t.label
+                    + " @" + t.cx + "," + t.cy);
+            s.tap(t.cx, t.cy);
+
+            String left = waitLeavingAlipay(s, 3000);
+            if (!left.isEmpty()) {
+                if (!onExternalRewardTask(s, t, left)) {
+                    return;
+                }
+                scrolls = 0;
+                continue;
+            }
+
+            if (t.kind == KIND_CLAIM) {
+                rewardClaimed++;
+                sleep(700);
+                // 领取类一般留在面板（按钮变「已领取」）；被带离面板就恢复回面板
+                if (!isRewardPanelOpen(s)) {
+                    if (!recoverToRewardPanel(s, "领取后")) {
+                        Logs.i("[奖励] 领取后回不到奖励面板，结束奖励环节");
+                        break;
+                    }
+                    scrolls = 0;
+                } else {
+                    // 个别领取会弹出确认/结果弹层：点掉安全的关闭/知道了
+                    s.dismissPopups();
+                }
+                continue;
+            }
+
+            // ③ 站内活动：停留浏览（期间若被跳转到外部 App 同样处理）
+            Logs.i("[奖励] 站内活动停留 " + (t.dwellMs / 1000) + "s");
+            long end = System.currentTimeMillis() + t.dwellMs;
+            boolean jumped = false;
+            while (System.currentTimeMillis() < end && running) {
+                sleep(400);
+                String p = s.activePackage();
+                if (!p.isEmpty() && !inAlipayPkg(p)) {
+                    jumped = true;
+                    left = p;
+                    break;
+                }
+            }
+            if (jumped) {
+                if (!onExternalRewardTask(s, t, left)) {
+                    return;
+                }
+                scrolls = 0;
+                continue;
+            }
+            rewardBrowsed++;
+            // 返回：有些活动返回到奖励面板，有些返回到森林首页
+            boolean backOk = false;
+            for (int b = 0; b < 3 && running; b++) {
+                if (isRewardPanelOpen(s) || isOwnForestHome()) {
+                    backOk = true;
+                    break;
+                }
+                s.back();
+                sleep(1400);
+                if (isRewardPanelOpen(s) || isOwnForestHome()) {
+                    backOk = true;
+                    break;
+                }
+                String p = s.activePackage();
+                if (!p.isEmpty() && !inAlipayPkg(p)) {
+                    break;   // 返回竟跳到了外部 App
+                }
+            }
+            if (!backOk) {
+                if (!ensureOwnForestHome("活动返回后")) {
+                    Logs.i("[奖励] 活动返回后回不到自己的森林，结束奖励环节");
+                    break;
+                }
+            }
+            if (!isRewardPanelOpen(s)) {
+                if (!ensureOwnForestHome("活动返回后")) {
+                    Logs.i("[奖励] 回不到自己的森林首页，结束奖励环节");
+                    break;
+                }
+                if (!openRewardPanel(s)) {
+                    Logs.i("[奖励] 返回后打不开奖励面板，结束奖励环节");
+                    break;
+                }
+            }
+            scrolls = 0;
+        }
+        int vitalityAfter = s.readNumberBelow("活力值");
+        String delta = (vitalityBefore >= 0 && vitalityAfter >= 0)
+                ? ("，活力值 " + vitalityBefore + " → " + vitalityAfter
+                    + "（+" + (vitalityAfter - vitalityBefore) + "）")
+                : "";
+        Logs.i("[奖励] 每日奖励 " + rewardClaimed + " 次，站内活动 " + rewardBrowsed
+                + " 条，站外跳过 " + rewardSkippedOutside + " 条" + delta);
+
+        // 关掉奖励面板（点面板右上角 X 或按返回）
+        if (isRewardPanelOpen(s)) {
+            if (!s.closePopups()) {
+                s.back();
+                sleep(1000);
+            }
+        }
+    }
+
+    /** 从当前屏找下一个可做的奖励项（跳过已处理 / 已拉黑 / 已领取 / 关闭的类别）。 */
+    private RewardTask pickRewardTask(ForestAccessibilityService s, boolean daily, boolean activity) {
+        List<AccessibilityNodeInfo> nodes = s.findClickable("领取", "去看看", "逛一逛", "去参与", "去逛逛");
+        for (AccessibilityNodeInfo n : nodes) {
+            String l = ForestAccessibilityService.label(n);
+            if (l.isEmpty()) {
+                continue;
+            }
+            if (l.contains("已领取") || l.contains("已参与") || l.contains("已完成")
+                    || l.contains("已浏览") || l.contains("已逛")) {
+                continue;
+            }
+            if (l.contains("去抽奖") || l.contains("去兑换")) {
+                continue;
+            }
+            int kind = classify(l);
+            if (kind == KIND_CLAIM && !daily) {
+                continue;   // 关掉「每日奖励」：领取类一律不动
+            }
+            if (kind == KIND_BROWSE && !activity) {
+                continue;   // 关掉「站内活动」：浏览类一律不动
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            String title = rowTitle(s, r);
+            String base = title.isEmpty() ? l : title;
+            if (rewardBlocked.contains(base)) {
+                continue;
+            }
+            String key = base + "|" + l;
+            if (rewardHandled.contains(key)) {
+                continue;
+            }
+            RewardTask t = new RewardTask();
+            t.title = title;
+            t.label = l;
+            t.kind = kind;
+            t.cx = r.centerX();
+            t.cy = r.centerY();
+            t.key = key;
+            t.dwellMs = kind == KIND_BROWSE ? rowDwellMs(s, r, l) : 0;
+            return t;
+        }
+        return null;
+    }
+
+    /** 取按钮左侧同一行的标题文案（用于日志 / 去重 / 站外名单）。 */
+    private String rowTitle(ForestAccessibilityService s, Rect btn) {
+        String best = "";
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            if (t.isEmpty() || t.length() > 24) {
+                continue;
+            }
+            if (t.contains("领取") || t.contains("去看看") || t.contains("逛一逛")
+                    || t.contains("去参与") || t.contains("去逛逛") || t.equals("已领取")) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (Math.abs(r.centerY() - btn.centerY()) > 70) {
+                continue;
+            }
+            if (r.centerX() > btn.centerX()) {
+                continue;
+            }
+            if (t.length() > best.length()) {
+                best = t;
+            }
+        }
+        return best;
+    }
+
+    /** 行内说明文案写了「浏览 N 秒 / N s」就按它来（+2 秒余量），否则按按钮类型给默认值。 */
+    private long rowDwellMs(ForestAccessibilityService s, Rect btn, String label) {
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            if (t.isEmpty() || t.length() > 40) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                continue;
+            }
+            if (Math.abs(r.centerY() - btn.centerY()) > 140 || r.centerX() > btn.centerX()) {
+                continue;
+            }
+            Matcher m = Pattern.compile("(\\d{1,2})\\s*(s|秒)").matcher(t);
+            if (m.find()) {
+                try {
+                    int sec = Integer.parseInt(m.group(1));
+                    if (sec >= 3 && sec <= 60) {
+                        return (sec + 2) * 1000L;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return label.contains("逛") ? Config.browseDwellLongMs : Config.browseDwellMs;
+    }
+
+    /** 点击后轮询一段时间：一旦前台包名变成非支付宝（外部 App）立即返回该包名；一直没离开返回 ""。 */
+    private String waitLeavingAlipay(ForestAccessibilityService s, long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end && running) {
+            String p = s.activePackage();
+            if (!p.isEmpty() && !inAlipayPkg(p)) {
+                return p;
+            }
+            sleep(250);
+        }
+        return "";
+    }
+
+    /** 处理"点了跳到外部应用"的任务：拉黑 + 返回支付宝 + 重开奖励面板。返回是否已回到奖励面板。 */
+    private boolean onExternalRewardTask(ForestAccessibilityService s, RewardTask t, String pkg) {
+        String name = t.title.isEmpty() ? t.label : t.title;
+        rewardBlocked.add(t.title.isEmpty() ? t.key : t.title);
+        rewardBlocked.add(t.key);
+        rewardSkippedOutside++;
+        Logs.i("[奖励] 「" + name + "」跳到站外应用（" + pkg + "），立即返回并跳过（以后直接跳过）");
+        Prefs.addExternalTask(ctx, name);
+        returnToAlipay(s);
+        if (!ensureOwnForestHome("站外返回")) {
+            Logs.i("[奖励] 站外返回后回不到自己的森林，结束奖励环节");
+            return false;
+        }
+        if (isRewardPanelOpen(s)) {
+            return true;
+        }
+        return openRewardPanel(s);
+    }
+
+    /** 从外部 App 回到支付宝：先按返回；退不出就回桌面走深链。 */
+    private boolean returnToAlipay(ForestAccessibilityService s) {
+        for (int i = 0; i < 2; i++) {
+            s.back();
+            sleep(900);
+            if (inAlipay()) {
+                return true;
+            }
+            String p = s.activePackage();
+            if (p.isEmpty() && waitInAlipay(1500)) {
+                return true;
+            }
+        }
+        Logs.i("[返回] 返回键没能退出外部应用，回桌面后用深链重开支付宝");
+        s.home();
+        sleep(800);
+        if (inAlipay()) {
+            return true;
+        }
+        openForest();
+        return inAlipay() || waitInAlipay(8000);
+    }
+
+    /** 回不到奖励面板时的恢复路径。 */
+    private boolean recoverToRewardPanel(ForestAccessibilityService s, String where) {
+        for (int i = 0; i < 3 && running; i++) {
+            if (isRewardPanelOpen(s)) {
+                return true;
+            }
+            if (!inAlipay()) {
+                returnToAlipay(s);
+                continue;
+            }
+            if (s.closePopups()) {
+                sleep(900);
+                continue;
+            }
+            if (isOwnForestHome()) {
+                break;
+            }
+            s.back();
+            sleep(1400);
+        }
+        if (isRewardPanelOpen(s)) {
+            return true;
+        }
+        if (!ensureOwnForestHome(where)) {
+            return false;
+        }
+        return openRewardPanel(s);
+    }
+
+    // ------------------------------------------------------------ ④ 去抽奖
+
+    /**
+     * ④ 去抽奖：入口是森林首页右上角「1t」挂件 → 画布渲染的抽奖页
+     * （顶部两个皮肤标签 + "还有 N 次机会" + 大黄按钮"立即抽奖"）。
+     *
+     * 真机要点（2026-12-31 复测）：
+     *  1) 两个皮肤（如「冰雪大世界主题装扮」「戏灯迎新岁装扮」）各有独立的机会池与任务列表：
+     *     切过去后签到按钮/剩余次数重新出现，所以每个皮肤都要单独做「每日签到」+ 抽完次数；
+     *  2) 皮肤标签是画布画的，文字不在控件树里，只能按位置点（左标签 315,274；右标签 730,274），
+     *     点完用画面指纹差异判断是否真的切到了另一个皮肤；
+     *  3) 第二个皮肤的「每日签到」排在任务列表最下面，不滚动根本看不到「签到」按钮 —— 要向下滑找；
+     *  4) 抽一次后会出现「恭喜抽中 xx」结果弹层（也是画布，底部 X 在 540,2106），
+     *     不点 X 关掉会一直盖在页面上，次数也读不到。
+     */
+    private void collectDrawActivity() {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return;
+        }
+        if (!ensureOwnForestHome("去抽奖前")) {
+            Logs.i("[抽奖] 回不到自己的森林首页，跳过抽奖");
+            return;
+        }
+        saveFrame("20_forest_before_draw");
+        int entryX = Math.round(Config.drawEntryX * scaleX);
+        int entryY = Math.round(Config.drawEntryY * scaleY);
+        Logs.i("[抽奖] 点森林首页右上角「1t」挂件 @" + entryX + "," + entryY);
+        s.tap(entryX, entryY);
+        int first = -1;
+        for (int i = 0; i < 14 && running; i++) {
+            sleep(700);
+            first = readDrawChances(s);
+            if (first >= 0) {
+                break;
+            }
+        }
+        if (first < 0) {
+            Logs.i("[抽奖] 没读到「还有 N 次机会」，可能没进抽奖页，放弃（避免乱点）");
+            saveFrame("21_draw_page_fail");
+            if (s.activePackage().contains("Alipay") && !isOwnForestHome() && !isRewardPanelOpen(s)) {
+                s.back();
+                sleep(1200);
+            }
+            return;
+        }
+        Logs.i("[抽奖] 已进入抽奖页，剩余 " + first + " 次");
+        saveFrame("22_draw_page");
+
+        List<int[]> visited = new ArrayList<>();
+        int[] sig0 = grabSig();
+        if (sig0 != null) {
+            visited.add(sig0);
+        }
+        int skins = 0;
+        while (running && skins < Config.drawMaxSkins) {
+            skins++;
+            Logs.i("[抽奖] --- 皮肤 " + skins + "（当前显示）---");
+            doOneSkin(s, "皮肤" + skins);
+            if (!running) {
+                break;
+            }
+            // 切换皮肤前先把页面滚回顶部（签到可能把页面滑下去了，标签会看不见）
+            scrollDrawToTop(s);
+            if (readDrawChances(s) < 0) {
+                Logs.i("[抽奖] 当前已不在抽奖页，结束抽奖环节");
+                break;
+            }
+            boolean switched = false;
+            for (int i = 0; i < Config.drawSkinTabs.length && running; i++) {
+                int tx = Math.round(Config.drawSkinTabs[i][0] * scaleX);
+                int ty = Math.round(Config.drawSkinTabs[i][1] * scaleY);
+                int[] before = grabSig();
+                Logs.i("[抽奖] 尝试切换皮肤：点标签 @ " + tx + "," + ty);
+                s.tap(tx, ty);
+                sleep(2800);
+                dismissDrawOverlay(s);
+                if (readDrawChances(s) < 0) {
+                    Logs.i("[抽奖] 点标签后已不在抽奖页，跳过这个位置");
+                    if (isOwnForestHome()) {
+                        break;
+                    }
+                    continue;
+                }
+                int[] after = grabSig();
+                float diff = Pixels.signatureDiff(before, after);
+                Logs.i("[抽奖] 画面差异 " + String.format(Locale.US, "%.3f", diff));
+                if (diff < Config.drawSkinSwitchDiff) {
+                    Logs.i("[抽奖] 画面没变：这个位置就是当前已选中的皮肤标签");
+                    continue;
+                }
+                boolean seen = false;
+                for (int[] v : visited) {
+                    if (Pixels.signatureDiff(v, after) < Config.drawSkinSwitchDiff) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) {
+                    Logs.i("[抽奖] 切回了已处理过的皮肤，跳过");
+                    continue;
+                }
+                if (after != null) {
+                    visited.add(after);
+                }
+                switched = true;
+                Logs.i("[抽奖] 已切换到新皮肤（" + (skins + 1) + "）");
+                break;
+            }
+            if (!switched) {
+                Logs.i("[抽奖] 没有发现更多皮肤");
+                break;
+            }
+        }
+        Logs.i("[抽奖] 共处理 " + skins + " 个皮肤");
+        saveFrame("24_draw_all_done");
+        leaveDrawPage(s);
+    }
+
+    /** 处理当前皮肤：每日签到（可能要先向下滚动）→ 连点大黄按钮抽到 0 次（每次关掉结果弹层）。 */
+    private void doOneSkin(ForestAccessibilityService s, String tag) {
+        scrollDrawToTop(s);
+        dismissDrawOverlay(s);
+        int before = readDrawChances(s);
+        Logs.i("[抽奖] " + tag + "：进入时剩余 " + (before < 0 ? "未知" : before + " 次"));
+        boolean signed = tapDailySignIn(s, tag);
+        // 签到按钮可能在任务列表下方：不管有没有点到，抽奖前都先滚回顶部
+        scrollDrawToTop(s);
+        if (signed) {
+            Logs.i("[抽奖] " + tag + "：已点「签到」，等待次数刷新");
+            int after = -1;
+            for (int i = 0; i < 6 && running; i++) {
+                sleep(1300);
+                after = readDrawChances(s);
+                if (after > 0 && (before < 0 || after > before)) {
+                    break;
+                }
+            }
+            Logs.i("[抽奖] " + tag + "：签到后剩余 " + (after < 0 ? "未知" : after + " 次"));
+        }
+        int chances = readDrawChances(s);
+        if (chances < 0) {
+            Logs.i("[抽奖] " + tag + "：读不到剩余次数，不抽");
+            return;
+        }
+        if (chances == 0) {
+            Logs.i("[抽奖] " + tag + "：0 次机会，不抽");
+            return;
+        }
+        int taps = 0;
+        for (int round = 1; round <= Config.drawTaps && running; round++) {
+            chances = readDrawChances(s);
+            if (chances <= 0) {
+                break;
+            }
+            Point p = findBigYellowButton();
+            if (p == null) {
+                Logs.i("[抽奖] " + tag + "：没识别到大黄按钮，停止抽奖");
+                break;
+            }
+            Logs.i("[抽奖] " + tag + "：点抽奖按钮 @" + p.x + "," + p.y);
+            s.tap(p.x, p.y);
+            taps++;
+            sleep(2400);
+            boolean hadOverlay = dismissDrawOverlay(s);
+            if (hadOverlay) {
+                sleep(900);
+            }
+            int after = readDrawChances(s);
+            if (after < 0 && dismissDrawOverlay(s)) {
+                sleep(900);
+                after = readDrawChances(s);
+            }
+            Logs.i("[抽奖] " + tag + "：第 " + round + " 次抽奖后剩余 "
+                    + (after < 0 ? "未知" : after + " 次") + (hadOverlay ? "（已关闭结果弹层）" : ""));
+            if (after < 0) {
+                break;
+            }
+            if (after >= chances) {
+                Logs.i("[抽奖] " + tag + "：次数没有减少，判定抽完");
+                break;
+            }
+        }
+        Logs.i("[抽奖] " + tag + "：共点击抽奖按钮 " + taps + " 次");
+    }
+
+    /**
+     * 只点「每日签到」那一行的「签到」按钮（其它任务一律不点）。
+     * 找不到就向下滚动任务列表再找（第二个皮肤的签到排在列表最下面）；
+     * 如果那一行已经显示「已完成」，直接返回 false。
+     */
+    private boolean tapDailySignIn(ForestAccessibilityService s, String tag) {
+        for (int scroll = 0; scroll <= 3 && running; scroll++) {
+            for (AccessibilityNodeInfo n : s.textNodes()) {
+                String t = n.getText() == null ? "" : n.getText().toString().trim();
+                if (!t.equals("签到")) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0) {
+                    continue;
+                }
+                if (s.tap(r.centerX(), r.centerY())) {
+                    Logs.i("[抽奖] " + tag + "：已点「每日签到」按钮 @" + r.centerX() + "," + r.centerY());
+                    return true;
+                }
+            }
+            AccessibilityNodeInfo done = s.findVisibleExact("已完成");
+            if (done != null) {
+                Rect dr = new Rect();
+                done.getBoundsInScreen(dr);
+                if (dr.centerY() > s.screenHeight() * 0.55) {
+                    Logs.i("[抽奖] " + tag + "：签到一栏已显示「已完成」");
+                    return false;
+                }
+            }
+            if (scroll < 3) {
+                Logs.i("[抽奖] " + tag + "：没看到可点的「签到」，向下滚动任务列表（第 "
+                        + (scroll + 1) + " 次）");
+                s.swipe(540, 1900, 540, 1000, 380);
+                sleep(1300);
+            }
+        }
+        Logs.i("[抽奖] " + tag + "：没有可点的「签到」（今天已签过或该皮肤没有签到任务）");
         return false;
+    }
+
+    /** 抽奖结果弹层：检测到就点底部 X 关掉（最多试两次）。返回是否曾检测到弹层。 */
+    private boolean dismissDrawOverlay(ForestAccessibilityService s) {
+        boolean ever = false;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Bitmap b = ScreenCaptureService.grab();
+            if (b == null) {
+                return ever;
+            }
+            boolean overlay = Pixels.isDrawRewardOverlay(b, b.getWidth(), b.getHeight());
+            b.recycle();
+            if (!overlay) {
+                break;
+            }
+            ever = true;
+            int x = Math.round(Config.drawOverlayCloseX * scaleX);
+            int y = Math.round(Config.drawOverlayCloseY * scaleY);
+            Logs.i("[抽奖] 检测到抽奖结果弹层，点 X 关闭 @" + x + "," + y);
+            s.tap(x, y);
+            sleep(900);
+        }
+        return ever;
+    }
+
+    /** 把抽奖页滚回顶部（皮肤标签在顶部，签到后页面可能停在下面）。 */
+    private void scrollDrawToTop(ForestAccessibilityService s) {
+        for (int i = 0; i < 3 && running; i++) {
+            s.swipe(540, 700, 540, 1950, 260);
+            sleep(550);
+        }
+    }
+
+    /** 从抽奖页退回森林首页。 */
+    private void leaveDrawPage(ForestAccessibilityService s) {
+        for (int i = 0; i < 3 && running; i++) {
+            if (isOwnForestHome()) {
+                Logs.i("[抽奖] 已返回森林首页");
+                return;
+            }
+            if (readDrawChances(s) < 0 && isRewardPanelOpen(s)) {
+                break;
+            }
+            s.back();
+            sleep(1500);
+        }
+        if (isOwnForestHome()) {
+            Logs.i("[抽奖] 已返回森林首页");
+            return;
+        }
+        if (ensureOwnForestHome("抽奖结束")) {
+            Logs.i("[抽奖] 已回到自己的森林首页");
+        } else {
+            Logs.i("[抽奖] 未能确认回到森林首页");
+        }
+    }
+
+    /** 读「还有 N 次机会」；兼容单节点与拆分节点两种写法，读不到返回 -1。 */
+    private int readDrawChances(ForestAccessibilityService s) {
+        if (s == null) {
+            return -1;
+        }
+        Pattern p = Pattern.compile("还有\\s*(\\d+)\\s*次机会");
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = ForestAccessibilityService.label(n).replace(" ", "");
+            Matcher m = p.matcher(t);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        // 拆成多个节点的写法：还有 / 1 / 次机会 / 46 / 天后清零
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            if (!t.equals("还有")) {
+                continue;
+            }
+            Rect a = new Rect();
+            n.getBoundsInScreen(a);
+            if (a.width() <= 0 || a.height() <= 0) {
+                continue;
+            }
+            int best = -1;
+            int bestAbs = Integer.MAX_VALUE;
+            for (AccessibilityNodeInfo m : s.textNodes()) {
+                CharSequence cs = m.getText();
+                String v = cs == null ? "" : cs.toString().trim();
+                if (!v.matches("\\d{1,3}")) {
+                    continue;
+                }
+                Rect r = new Rect();
+                m.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0) {
+                    continue;
+                }
+                if (Math.abs(r.centerY() - a.centerY()) > 50) {
+                    continue;
+                }
+                int dx = r.left - a.right;   // 紧挨在「还有」右边的那个数字才是次数
+                if (dx < -40 || dx > 170) {
+                    continue;
+                }
+                if (Math.abs(dx) < bestAbs) {
+                    bestAbs = Math.abs(dx);
+                    best = Integer.parseInt(v);
+                }
+            }
+            if (best >= 0) {
+                return best;
+            }
+        }
+        return -1;
+    }
+
+    /** 抽奖页下半部的大黄按钮（立即抽奖）。 */
+    private Point findBigYellowButton() {
+        Bitmap bmp = ScreenCaptureService.grab();
+        if (bmp == null) {
+            return null;
+        }
+        Point p = Pixels.findBigYellowButton(bmp, bmp.getWidth(), bmp.getHeight());
+        bmp.recycle();
+        return p;
     }
 
 }

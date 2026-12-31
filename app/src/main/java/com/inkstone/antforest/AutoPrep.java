@@ -307,6 +307,11 @@ public final class AutoPrep {
                 post(() -> openAccessibilitySettings(a));
                 return;
             }
+            // 上一轮只是暂停了取帧：先复用原录屏会话恢复，不需要重新弹授权
+            if (!ScreenCaptureService.isReady() && ScreenCaptureService.hasSession()) {
+                ScreenCaptureService.resumeCapture(a);
+                sleep(1200);
+            }
             a.runOnUiThread(() -> {
                 if (ScreenCaptureService.isReady()) {
                     Logs.i("[自动准备] 两步都就绪，直接开始收取");

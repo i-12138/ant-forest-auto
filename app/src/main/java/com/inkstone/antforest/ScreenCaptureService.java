@@ -27,6 +27,9 @@ import java.nio.ByteBuffer;
 /**
  * 用 MediaProjection 取屏幕帧（Android 10 没有无障碍截图 API）。
  * 前台服务常驻，帧缓存在内存里，Engine 按需 grab()。
+ *
+ * 省电：任务结束只"暂停"取帧（释放 VirtualDisplay / ImageReader / 采集线程），
+ * 保留 MediaProjection 会话，下次到点 resumeCapture 即可，不需要再弹授权。
  */
 public class ScreenCaptureService extends Service {
 
@@ -35,6 +38,9 @@ public class ScreenCaptureService extends Service {
 
     private static final String CHANNEL_ID = "capture";
     private static final int NOTIF_ID = 1001;
+    /** 取帧节流：最少间隔 ms（≈5 帧/秒，够识别用，明显降低 CPU/内存带宽占用）。 */
+    private static final long MIN_FRAME_GAP_MS = 200;
+
     private static volatile ScreenCaptureService instance;
 
     public static boolean isReady() {
@@ -50,13 +56,7 @@ public class ScreenCaptureService extends Service {
         return instance != null && instance.projection != null;
     }
 
-    /**
-     * 省电：**暂停**取帧，但保留 MediaProjection 会话（只释放 VirtualDisplay + ImageReader）。
-     *
-     * 为什么不像以前那样直接 stopService：销毁服务会把录屏会话一起放掉，
-     * 下次定时到点就必须弹出系统授权界面才能重新取帧，而后台又拉不起界面
-     * （真机 00:13 就是这么失败的）。保留会话后到点只需 resume，全程不需要任何界面。
-     */
+    /** 省电：暂停取帧，但保留 MediaProjection 会话（释放 VirtualDisplay + ImageReader + 采集线程）。 */
     public static void pauseCapture(Context c) {
         ScreenCaptureService s = instance;
         if (s == null) {
@@ -94,10 +94,7 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    /**
-     * 彻底释放 MediaProjection + 服务（「退出程序」用）。
-     * 日常省电请用 {@link #pauseCapture(Context)}，不要用这个。
-     */
+    /** 彻底释放 MediaProjection + 服务（「退出程序」用）。 */
     public static void stopCapture(Context c) {
         if (c == null) {
             return;
@@ -142,18 +139,36 @@ public class ScreenCaptureService extends Service {
         }
         Intent data = intent.getParcelableExtra(EXTRA_DATA);
         int code = intent.getIntExtra(EXTRA_CODE, 0);
-        if (data != null && projection == null) {
+        if (data != null) {
             MediaProjectionManager mpm =
                     (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            MediaProjection fresh = null;
             try {
-                projection = mpm.getMediaProjection(code, data);
+                fresh = mpm.getMediaProjection(code, data);
             } catch (Throwable t) {
                 Logs.i("获取 MediaProjection 失败: " + t);
-                return START_NOT_STICKY;
             }
-            if (projection != null) {
+            if (fresh != null) {
+                if (projection != null) {
+                    // 之前还有一份旧会话（暂停中或已失效）：先彻底释放，避免复用失效会话导致"授权成功却没帧"
+                    Logs.i("收到新的截图授权：先释放旧会话再重建");
+                    releaseDisplay();
+                    try {
+                        projection.stop();
+                    } catch (Throwable ignored) {
+                    }
+                    projection = null;
+                }
+                projection = fresh;
                 startCapture();
+                refreshNotification();
             }
+            return START_STICKY;
+        }
+        // 服务被系统重建（intent==null）：没有会话，直接退出更省资源
+        if (projection == null) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
         return START_STICKY;
     }
@@ -212,6 +227,11 @@ public class ScreenCaptureService extends Service {
     }
 
     private void startCapture() {
+        if (projection == null) {
+            return;
+        }
+        // 清理可能残留的旧 VirtualDisplay / 采集线程，避免重复创建导致线程与内存泄漏
+        releaseDisplay();
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(dm);
@@ -219,20 +239,22 @@ public class ScreenCaptureService extends Service {
         height = dm.heightPixels;
         density = dm.densityDpi;
 
-        thread = new HandlerThread("screen-capture");
-        thread.start();
-        handler = new Handler(thread.getLooper());
+        HandlerThread t = new HandlerThread("screen-capture");
+        t.start();
+        thread = t;
+        handler = new Handler(t.getLooper());
 
-        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4);
-        reader.setOnImageAvailableListener(r -> {
+        ImageReader r = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4);
+        reader = r;
+        r.setOnImageAvailableListener(ir -> {
             Image img = null;
             try {
-                img = r.acquireLatestImage();
+                img = ir.acquireLatestImage();
                 if (img == null) {
                     return;
                 }
                 long now = System.currentTimeMillis();
-                if (now - lastCapture < 120) {
+                if (now - lastCapture < MIN_FRAME_GAP_MS) {
                     return;
                 }
                 lastCapture = now;
@@ -251,8 +273,8 @@ public class ScreenCaptureService extends Service {
                         }
                     }
                 }
-            } catch (Throwable t) {
-                Logs.i("取帧失败: " + t);
+            } catch (Throwable e) {
+                Logs.i("取帧失败: " + e);
             } finally {
                 if (img != null) {
                     img.close();
@@ -264,10 +286,10 @@ public class ScreenCaptureService extends Service {
             virtualDisplay = projection.createVirtualDisplay(
                     "ant-forest-capture", width, height, density,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    reader.getSurface(), null, handler);
+                    r.getSurface(), null, handler);
             Logs.i("屏幕采集已启动 " + width + "x" + height);
-        } catch (Throwable t) {
-            Logs.i("创建虚拟屏幕失败: " + t);
+        } catch (Throwable e) {
+            Logs.i("创建虚拟屏幕失败: " + e);
         }
     }
 
@@ -303,19 +325,32 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    /** 只释放 VirtualDisplay + ImageReader，保留 MediaProjection 会话（供 pause/resume 用）。 */
+    /** 只释放 VirtualDisplay + ImageReader + 采集线程，保留 MediaProjection 会话（供 pause/resume 用）。 */
     private void releaseDisplay() {
         try {
             if (virtualDisplay != null) {
                 virtualDisplay.release();
                 virtualDisplay = null;
             }
-            if (reader != null) {
-                reader.close();
-                reader = null;
-            }
         } catch (Throwable t) {
             Logs.i("释放虚拟屏幕失败: " + t);
+        }
+        ImageReader r = reader;
+        reader = null;
+        if (r != null) {
+            try {
+                r.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        HandlerThread t = thread;
+        thread = null;
+        handler = null;
+        if (t != null) {
+            try {
+                t.quitSafely();
+            } catch (Throwable ignored) {
+            }
         }
         Bitmap c;
         synchronized (lock) {
@@ -338,10 +373,6 @@ public class ScreenCaptureService extends Service {
             if (projection != null) {
                 projection.stop();
                 projection = null;
-            }
-            if (thread != null) {
-                thread.quitSafely();
-                thread = null;
             }
         } catch (Throwable ignored) {
         }

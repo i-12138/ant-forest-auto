@@ -27,26 +27,31 @@ public final class Config {
     public static int drawPanelY = 1680;
 
     /**
-     * ④ 去抽奖：皮肤标签的候选点击位置（基准 1080x2340）。
-     * 标签是画布画的、控件树里没有文字，只能按位置点；点完用画面差异判断是否真的切了皮肤。
+     * ④ 去抽奖：皮肤切换标签的候选点击位置（基准 1080x2340）。
+     *
+     * 实测（2026-12-31，1080x2340）：抽奖页顶部两个圆角标签左右平分：
+     * 左标签约 [110,520]，右标签约 [540,920]，纵向 245~303。
+     * 选中态的标签会更宽一点（左选中约 [100,540]，右选中约 [540,910]），
+     * 所以取各自内缩后的中心点最稳：左 315,274；右 730,274。
+     * 标签是画布画的、控件树里没有文字，只能按位置点；点完用画面指纹判断是否真的切了皮肤。
      */
-    public static int[][] drawSkinTabs = {{315, 240}, {650, 215}};
+    public static int[][] drawSkinTabs = {{315, 274}, {730, 274}};
 
     /**
-     * 切换皮肤后画面差异阈值，低于它认为"没切换"（或本来就只有这一个皮肤）。
-     * 实测：点当前皮肤的标签是无操作，差异约 0.10（动画抖动）；真的切换是 0.86。
+     * 切换皮肤后画面指纹差异阈值，低于它认为"没切换"（或本来就只有这一个皮肤）。
+     * 实测：同一皮肤重复截图差异 0.01~0.03；两个皮肤之间差异 0.22 左右。
      */
-    public static float drawSkinSwitchDiff = 0.25f;
+    public static float drawSkinSwitchDiff = 0.10f;
 
     /** 最多处理几个皮肤，防止来回抖动。 */
     public static int drawMaxSkins = 3;
 
-    /** 每天第一次进森林时的宣传页/弹窗，最多尝试关闭几轮。 */
-    public static int popupRounds = 8;
+    /** 抽奖结果弹层（"恭喜抽中"）底部 X 关闭按钮中心（基准 1080x2340，实测 540,2106）。 */
+    public static int drawOverlayCloseX = 540;
+    public static int drawOverlayCloseY = 2106;
 
-    /** 宣传页右上角"跳过/×"的兜底坐标（基准 1080x2340）。 */
-    public static int popupSkipX = 1000;
-    public static int popupSkipY = 140;
+    /** 每天第一次进森林时的宣传页/弹窗，最多尝试关闭几轮。 */
+    public static int popupRounds = 6;
 
     /** 「一键收」按钮中心（仅好友森林有）。 */
     public static int oneKeyX = 539;
@@ -59,7 +64,7 @@ public final class Config {
     /** 底部按钮带的上边界（用于排除误识别）。 */
     public static int bottomBarTop = 1490;
 
-    // ---------------- 开关（三个功能互相独立） ----------------
+    // ---------------- 开关（功能互相独立） ----------------
 
     /** ① 收好友能量：找能量 + 一键收。 */
     public static boolean collectFriends = true;
@@ -70,7 +75,7 @@ public final class Config {
     /** ③ 做支付宝内活动：去看看/逛一逛/去参与（站外自动跳过；不含抽奖）。 */
     public static boolean browseTasks = true;
 
-    /** ④ 去抽奖：专门进「去抽奖」活动页，反复点「立即抽奖 / 收下奖励」。 */
+    /** ④ 去抽奖：专门进「去抽奖」活动页，两个皮肤各自签到 + 抽完。 */
     public static boolean drawTasks = true;
 
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
@@ -80,7 +85,7 @@ public final class Config {
 
     /** 自己森林最多识别几轮。 */
     public static int ownRounds = 8;
-    /** 好友最多逛几位（安全上限，正常由「找能量后没有一键收」提前结束）。 */
+    /** 好友最多逛几位（安全上限，正常由「找能量后页面不再切换」提前结束）。 */
     public static int friendRounds = 30;
     /** 每位好友最多点几次「一键收」（安全上限，正常由按钮消失提前结束）。 */
     public static int oneKeyTaps = 12;
@@ -92,12 +97,18 @@ public final class Config {
     public static int findEnergyTries = 2;
     /** 点击间隔。 */
     public static long tapIntervalMs = 320;
-    /** 是否保存调试帧（存到外部私有目录 frames/，便于核对识别效果）。 */
-    public static boolean saveDebugFrames = true;
+    /** 是否保存调试帧（存到外部私有目录 frames/，排障用；只保留最近 N 张，自动清理）。 */
+    public static boolean saveDebugFrames = false;
+    /** 调试帧最多保留多少张。 */
+    public static int maxDebugFrames = 24;
     /** 一次收取期间保持屏幕点亮的时长（分钟）；结束会立即松开。 */
     public static int screenOnMinutes = 8;
-    /** 单次进入活动页最多点几次抽奖大按钮（点两次 = 抽一次 + 收下奖励）。 */
+    /** 单次进入活动页最多点几次抽奖大按钮。 */
     public static int drawTaps = 8;
+    /** 站内活动默认停留时长（毫秒）；页面文案里带「浏览 N 秒」时按文案来。 */
+    public static long browseDwellMs = 16000;
+    /** 「逛一逛」类任务没有写时长时的默认停留（这类通常要求 15s）。 */
+    public static long browseDwellLongMs = 16000;
 
     public static EnergyBallDetector.Params ballParams() {
         EnergyBallDetector.Params p = new EnergyBallDetector.Params();

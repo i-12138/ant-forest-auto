@@ -28,6 +28,7 @@ public final class Prefs {
         Config.browseTasks = browseTasks(c);
         Config.drawTasks = drawTasks(c);
         Config.captureOnDemand = captureOnDemand(c);
+        Config.saveDebugFrames = debugFrames(c);
     }
 
     // ---------------- 定时 ----------------
@@ -157,5 +158,50 @@ public final class Prefs {
 
     public static void setScreenAlwaysOn(Context c, boolean v) {
         sp(c).edit().putBoolean("screen_always_on", v).apply();
+    }
+
+    // ---------------- 调试帧（排障用，默认关，减少本机存储占用） ----------------
+
+    public static boolean debugFrames(Context c) {
+        return sp(c).getBoolean("debug_frames", false);
+    }
+
+    public static void setDebugFrames(Context c, boolean v) {
+        sp(c).edit().putBoolean("debug_frames", v).apply();
+    }
+
+    // ---------------- 站外任务拉黑（点了会跳到淘宝/闲鱼等外部 App 的活动，记住后下次直接跳过） ----------------
+
+    public static java.util.Set<String> externalTasks(Context c) {
+        String s = sp(c).getString("external_tasks", "");
+        java.util.Set<String> set = new java.util.LinkedHashSet<>();
+        for (String x : s.split("\n")) {
+            String t = x.trim();
+            if (!t.isEmpty()) {
+                set.add(t);
+            }
+        }
+        return set;
+    }
+
+    public static void addExternalTask(Context c, String title) {
+        if (title == null) {
+            return;
+        }
+        String t = title.trim();
+        if (t.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> set = externalTasks(c);
+        if (set.contains(t) || set.size() >= 60) {
+            return;
+        }
+        set.add(t);
+        StringBuilder sb = new StringBuilder();
+        for (String x : set) {
+            sb.append(x).append('\n');
+        }
+        sp(c).edit().putString("external_tasks", sb.toString()).apply();
+        Logs.i("[奖励] 已记住站外任务「" + t + "」，以后直接跳过");
     }
 }
