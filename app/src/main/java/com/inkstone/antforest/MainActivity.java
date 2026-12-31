@@ -34,6 +34,8 @@ public class MainActivity extends Activity implements Logs.Sink {
     private ScrollView logScroll;
     private EditText delayInput;
     private CheckBox cbSched;
+    private TextView keepAliveView;
+    private Button skipListBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -138,6 +140,14 @@ public class MainActivity extends Activity implements Logs.Sink {
         fnHint.setPadding(0, dp(2), 0, dp(6));
         root.addView(fnHint);
 
+        skipListBtn = button("清空「不做的活动」名单", v -> {
+            Prefs.clearExternalTasks(this);
+            Logs.i("已清空「不做的活动」名单，下次会重新尝试这些活动");
+            toast("已清空「不做的活动」名单");
+            render();
+        });
+        root.addView(skipListBtn);
+
         CheckBox cbPower = new CheckBox(this);
         cbPower.setText("省电：只在本轮收取时取帧");
         cbPower.setChecked(Config.captureOnDemand);
@@ -201,6 +211,32 @@ public class MainActivity extends Activity implements Logs.Sink {
             toast("已安排 3 分钟后触发；可先把支付宝划掉、按电源键锁屏，观察它能否自己跑起来");
             render();
         }));
+
+        // ---------------- 后台保活（EMUI 电池供电 + 锁屏时能否唤起的关键） ----------------
+        TextView secKeep = new TextView(this);
+        secKeep.setText("后台保活（华为 EMUI 必看）");
+        secKeep.setTypeface(Typeface.DEFAULT_BOLD);
+        secKeep.setPadding(0, dp(14), 0, dp(4));
+        root.addView(secKeep);
+
+        keepAliveView = new TextView(this);
+        keepAliveView.setTextSize(13);
+        keepAliveView.setPadding(0, 0, 0, dp(6));
+        root.addView(keepAliveView);
+
+        root.addView(button("① 加入电池优化白名单（忽略电池优化）", v -> requestIgnoreBattery()));
+        root.addView(button("② 打开本应用系统设置（找「应用启动管理」入口）", v -> openAppSystemSettings()));
+
+        TextView keepHint = new TextView(this);
+        keepHint.setTextSize(11);
+        keepHint.setTextColor(Color.GRAY);
+        keepHint.setText("真机结论（EMUI Android 10，2026-12-31）：插着电脑/充电时定时能拉起，拔线锁屏后拉不起，"
+                + "系统日志里是 hwPS_PopupBackgroundWindowHelper … CHECK_RESULT:DENY（系统拦截了锁屏闹钟唤起界面）。"
+                + "\n请手动完成一次：设置 → 应用 → 应用启动管理 → 森林收割机 → 关闭「自动管理」，"
+                + "打开「自启动 / 关联启动 / 后台活动」三项。"
+                + "常用路径：本应用系统设置 → 耗电详情 → 应用启动管理。这个开关 App 无权自己改。");
+        keepHint.setPadding(0, dp(2), 0, dp(8));
+        root.addView(keepHint);
 
         // ---------------- 到点自动解锁（本应用唯一的解锁方式） ----------------
         TextView secUnlock = new TextView(this);
@@ -406,6 +442,43 @@ public class MainActivity extends Activity implements Logs.Sink {
         }
     }
 
+    private boolean isIgnoringBattery() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(android.content.Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void requestIgnoreBattery() {
+        try {
+            if (isIgnoringBattery()) {
+                toast("已在电池优化白名单中");
+                return;
+            }
+            Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t2) {
+                toast("无法打开电池优化设置：" + t2);
+            }
+        }
+    }
+
+    private void openAppSystemSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("无法打开系统设置：" + t);
+        }
+    }
+
     private Button button(String text, android.view.View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
@@ -448,6 +521,14 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + "\n下次执行：" + (Prefs.schedEnabled(this) ? Scheduler.describeNext(this) : "未启用")
                 + (Prefs.schedEnabled(this) ? "\n（平时不执行 ①②、不取帧；到点自动执行并自动排下一天）" : ""));
 
+        if (keepAliveView != null) {
+            keepAliveView.setText("电池优化白名单：" + (isIgnoringBattery() ? "已加入 ✅" : "未加入（建议点下面 ① 加入）")
+                    + "\n应用启动管理（自启动 / 关联启动 / 后台活动）：请在系统设置里确认三项都已打开");
+        }
+        if (skipListBtn != null) {
+            int n = Prefs.externalTasks(this).size();
+            skipListBtn.setText("清空「不做的活动」名单（已记 " + n + " 条，清空后可重试被跳过的活动）");
+        }
         if (lockState != null) {
             lockState.setText("到点自动解锁：" + (Prefs.hasPin(this) ? "已就绪（PIN 已保存）" : "未启用（未保存 PIN）")
                     + " ｜ 设备密码：" + (NoLock.isDeviceSecure(this) ? "有" : "无")

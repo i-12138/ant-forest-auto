@@ -4,6 +4,25 @@ Android 无障碍服务 + 屏幕取帧实现的支付宝蚂蚁森林自动化工
 
 > ⚠️ 仅供学习 Android 无障碍/图像识别技术使用。用自动化工具操作支付宝可能违反其用户协议，存在账号受限风险，请自行评估后使用。
 
+## 1.0.94（2026-12-31 晚）：定时链路的兜底加固 + 界面里的「后台保活」入口
+
+配合系统层排查（**插电脑能触发、拔线锁屏后不触发** → 见下方 1.0.93 之后的真机结论），这一版把"到点拉起"做得更耐拦，并把只能由用户手改的系统开关做成界面入口：
+
+| 改动 | 说明 |
+| --- | --- |
+| 补拉不再带 `FLAG_ACTIVITY_CLEAR_TOP` | `LaunchActivity` 改为 `launchMode="singleTop"`。系统"先拦一下、第二次才放行"时，不会再把正在 resume 路上的上一个实例 `clear-task-top` 清掉；补拉只是把同一实例带到前台。 |
+| 补拉节奏 4s / 最多 2 次 | 每轮 4s 轮询 `isVisible() \|\| isRunning()`；每次补拉前**先 cancel 再重发全屏意图通知**（重新触发一次 heads-up / 锁屏拉起）。唤醒锁时长 25s → 45s，覆盖全部重试窗口。 |
+| 全屏通知换新渠道 `alarm2` | Android 渠道重要性创建后不可修改；新渠道固定 `IMPORTANCE_HIGH` + 锁屏可见 + `setBypassDnd(true)`，通知 `PRIORITY_MAX`、`CATEGORY_ALARM`。 |
+| 界面新增「后台保活（华为 EMUI 必看）」 | ① 加入电池优化白名单（`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）；② 打开本应用系统设置（去 `耗电详情 → 应用启动管理`）。并直接显示当前是否已在白名单里。 |
+| 界面新增「清空『不做的活动』名单」 | 显示已记条数；清空后下次重新尝试之前被跳过的领取活动。 |
+
+真机结论（EMUI Android 10，POT-AL00）：拔掉 USB、锁屏、电池供电时，系统日志出现
+`hwPS_PopupBackgroundWindowHelper … INTERCEPTION_STATE: LOCKSCREEN, INTERCEPTION_TYPE: ALARM, CHECK_RESULT:DENY`、
+`isNeedInterceptStart true, isAlarmIntent:true` —— 即华为「应用启动管理（自动管理）」拦截了锁屏闹钟唤起界面；
+插着电脑（充电 + 刚使用过）时同一段代码可以拉起。解决：设置 → 应用 → 应用启动管理 → 森林收割机 →
+关闭「自动管理」，打开「自启动 / 关联启动 / 后台活动」三项。此开关系统不开放给 App 修改，只能手动开一次；
+开完后 App 内的「后台保活」页面会显示电池优化白名单状态，方便确认。
+
 ## 1.0.93（2026-12-31 傍晚）：定时任务「到点了却没反应」的真因与修复
 
 用户设置 15:50 定时，到点后手机亮屏、弹了通知，但任务没跑。抓全量 logcat 复盘：

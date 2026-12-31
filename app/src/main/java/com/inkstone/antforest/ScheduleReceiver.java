@@ -29,7 +29,8 @@ public class ScheduleReceiver extends BroadcastReceiver {
     public static final String ACTION_RUN = "com.inkstone.antforest.SCHEDULED_RUN";
     public static final int NOTIF_ALARM = 3001;
     private static final int NOTIF_FAIL = 3002;
-    private static final String CH_ALARM = "alarm";
+    // 渠道重要性创建后不可改：老渠道叫 alarm，新建 alarm2 确保一定是 HIGH + 锁屏可见
+    private static final String CH_ALARM = "alarm2";
     private static final String CH_RUN = "run";
 
     @Override
@@ -48,9 +49,11 @@ public class ScheduleReceiver extends BroadcastReceiver {
         final Context app = context.getApplicationContext();
         wakeScreen(app);
 
+        // 不再带 CLEAR_TOP：EMUI 下"先拦一下、补拉才放行"很常见，补拉若带 CLEAR_TOP 会把
+        // 正在 resume 路上的上一个实例直接 finish 掉（logcat: am_finish_activity reason=clear-task-top）。
+        // 配合 LaunchActivity 的 singleTop，补拉只会把同一个实例带到前台。
         final Intent launch = new Intent(app, LaunchActivity.class);
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
         launch.putExtra(LaunchActivity.EXTRA_MODE, LaunchActivity.MODE_SCHEDULE);
 
@@ -66,27 +69,37 @@ public class ScheduleReceiver extends BroadcastReceiver {
             // 2) 全屏意图通知兜底：锁屏/熄屏时系统会直接拉起该界面
             postFullScreen(app, launch);
 
-            // 3) 轮询界面是否真的起来了；没起来就补拉（最多补 2 次），每次补拉后给足 3.5 秒让它 resume。
+            // 3) 轮询界面是否真的起来了；没起来就补拉（最多 2 次），每次补拉前重发一次全屏意图通知。
             //
-            // 真机复盘（2026-12-31 15:53 用户定时失败 vs 16:02 复现成功，EMUI Android 10）：
-            //  - 闹钟从 Doze 唤醒后，广播里第一次 startActivity 的记录被创建了，但系统没让它 resume
-            //    （hwPS_PopupBackgroundWindowHelper CHECK_RESULT:DENY + BAL areBackgroundActivityStartsAllowed=false），
-            //    必须再拉一次才真的起来；
-            //  - 补拉带 CLEAR_TOP，会把"正在 resume 路上"的上一个实例直接 finish 掉（am_finish_activity reason=clear-task-top）。
-            //    15:53 那次补拉间隔只有 1.5s：第 2 个实例恰好在 1.5s 时才 resume，2ms 后就被第 3 次补拉清掉，
-            //    流程一行都没跑；第 3 个实例又一直没 resume —— 整次定时就这样失败了；
-            //    16:02 那次第 2 个实例 0.4s 就 resume 了，所以在下次补拉前就被认定为"已在前台"，成功。
-            //  → 结论：补拉间隔必须大于 resume 延迟（给 3.5s），且补拉次数不要多。
+            // 真机复盘（2026-12-31 EMUI Android 10，电池供电 + 锁屏 + 深度休眠）：
+            //  - 闹钟把机器从 Doze 唤醒后，广播里第一次 startActivity(LaunchActivity) 可能被
+            //    "后台弹窗/后台启动" 策略拦下（hwPS_PopupBackgroundWindowHelper CHECK_RESULT:DENY、
+            //    BAL areBackgroundActivityStartsAllowed=false），ActivityRecord 建了但没 resume；
+            //  - 之前补拉带 FLAG_ACTIVITY_CLEAR_TOP，会在上一个实例刚要 resume 时把它清掉
+            //    （am_finish_activity reason=clear-task-top），补拉间隔又短（1.5s），偶发整次失败；
+            //  - 系统里「应用启动管理」把本应用设为自动管理时，锁屏闹钟意图甚至会在拦截层被 DENY
+            //    （INTERCEPTION_TYPE: ALARM, CHECK_RESULT:DENY）——这只能由用户在系统设置里放行，
+            //    所以界面上提供了「后台保活设置」入口。
+            //  → 现在的做法：补拉不带 CLEAR_TOP（singleTop 复用同一实例）、间隔 4s、最多补 2 次，
+            //     每次补拉前先 cancel + 重发全屏意图通知（重新触发 heads-up / 锁屏拉起）。
             boolean up = false;
             for (int attempt = 0; attempt < 3 && !up; attempt++) {
                 if (attempt > 0) {
                     Logs.i("定时唤醒界面尚未出现，重试拉起（第 " + attempt + " 次）");
                     try {
+                        NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.cancel(NOTIF_ALARM);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    postFullScreen(app, launch);
+                    try {
                         app.startActivity(launch);
                     } catch (Throwable ignored) {
                     }
                 }
-                for (int i = 0; i < 14; i++) {   // 14 × 250ms = 3.5s
+                for (int i = 0; i < 16; i++) {   // 16 × 250ms = 4s
                     sleep(250);
                     if (LaunchActivity.isVisible() || ForestEngine.isRunning()) {
                         up = true;
@@ -117,7 +130,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                         PowerManager.FULL_WAKE_LOCK
                                 | PowerManager.ACQUIRE_CAUSES_WAKEUP
                                 | PowerManager.ON_AFTER_RELEASE, "antforest:alarm");
-                wl.acquire(25_000L);
+                wl.acquire(45_000L);
                 Logs.i("已获取唤醒锁，屏幕应点亮");
             }
         } catch (Throwable t) {
@@ -133,11 +146,12 @@ public class ScheduleReceiver extends BroadcastReceiver {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
-                        CH_ALARM, "定时执行", NotificationManager.IMPORTANCE_HIGH);
+                        CH_ALARM, "定时执行（全屏唤醒）", NotificationManager.IMPORTANCE_HIGH);
                 ch.setShowBadge(false);
                 ch.setSound(null, null);
                 ch.enableVibration(false);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                ch.setBypassDnd(true);
                 nm.createNotificationChannel(ch);
             }
             PendingIntent full = PendingIntent.getActivity(context, 1, launch,
@@ -147,7 +161,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                     .setContentText("定时收取开始")
                     .setSmallIcon(R.drawable.ic_stat_on)
                     .setChannelId(CH_ALARM)
-                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setPriority(Notification.PRIORITY_MAX)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setCategory(Notification.CATEGORY_ALARM)
                     .setFullScreenIntent(full, true)

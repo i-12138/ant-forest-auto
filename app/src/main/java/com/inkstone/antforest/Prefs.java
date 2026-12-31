@@ -184,6 +184,10 @@ public final class Prefs {
         return set;
     }
 
+    public static void clearExternalTasks(Context c) {
+        sp(c).edit().putString("external_tasks", "").apply();
+    }
+
     public static void addExternalTask(Context c, String title) {
         if (title == null) {
             return;

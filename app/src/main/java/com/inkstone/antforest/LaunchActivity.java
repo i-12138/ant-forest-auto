@@ -142,7 +142,7 @@ public class LaunchActivity extends Activity {
             return;
         }
         if (System.currentTimeMillis() - lastFlowAt < 120_000L) {
-            // 刚执行过（例如补拉时被 CLEAR_TOP 留下的旧实例稍后又 resume 上来）：不重复解锁/打开支付宝
+            // 刚执行过（例如重复拉起留下的旧实例稍后又 resume 上来）：不重复解锁/打开支付宝
             Logs.i("定时唤醒：两分钟内已执行过一轮，本界面直接退出");
             FLOW_CLAIMED.set(false);
             finishLater();
