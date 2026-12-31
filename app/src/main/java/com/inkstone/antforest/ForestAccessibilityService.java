@@ -221,8 +221,60 @@ public class ForestAccessibilityService extends AccessibilityService {
         return getResources().getDisplayMetrics().heightPixels;
     }
 
-    /** 文本/描述精确等于 text 且坐标有效（真的显示在屏幕上）的第一个节点，找不到返回 null。 */
-    public AccessibilityNodeInfo findVisibleExact(String text) {
+    /**
+     * 通过系统「最近任务」把目标应用切回前台。
+     *
+     * 为什么必须这样：Android 10 起后台应用不能 startActivity（实测 EMUI 日志
+     * areBackgroundActivityStartsAllowed return false，深链和中转界面都会被拦），
+     * 但无障碍服务可以打开最近任务并点目标应用的任务卡片 —— 这是引擎在后台时
+     * 唯一能自动回到支付宝的路。
+     *
+     * @param keywords 任务卡片标题里包含任一关键字即可（如 "Alipay Ant Forest" / "Alipay"）
+     */
+    public boolean openFromRecents(String... keywords) {
+        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+            return false;
+        }
+        for (int i = 0; i < 6; i++) {
+            try {
+                Thread.sleep(650);
+            } catch (InterruptedException e) {
+                return false;
+            }
+            for (AccessibilityNodeInfo n : textNodes()) {
+                String t = label(n);
+                if (t.isEmpty()) {
+                    continue;
+                }
+                boolean hit = false;
+                for (String k : keywords) {
+                    if (k != null && !k.isEmpty() && t.contains(k)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                // 只要整张任务卡片（大矩形），不要卡片上的小角标/小按钮
+                if (r.width() < 280 || r.height() < 300) {
+                    continue;
+                }
+                int tx = r.centerX();
+                int ty = r.top + Math.min(280, r.height() / 4);
+                if (tap(tx, ty)) {
+                    Logs.i("[最近任务] 点任务卡片「" + t + "」@" + tx + "," + ty);
+                    return true;
+                }
+            }
+        }
+        // 没找到卡片：停留在最近任务界面，由上层决定下一步
+        return false;
+    }
+
+    /** 文本/描述精确等于 text 且坐标有效（真的显示在屏幕上）的第一个节点，找不到返回 null。 */    public AccessibilityNodeInfo findVisibleExact(String text) {
         for (AccessibilityNodeInfo n : textNodes()) {
             String t = n.getText() == null ? "" : n.getText().toString().trim();
             String d = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();

@@ -228,6 +228,46 @@ public class ForestEngine implements Runnable {
         return inAlipay();
     }
 
+    /**
+     * 从外部应用（或其他非支付宝界面）回到支付宝。
+     *
+     * 真机结论（2026-12-31）：引擎在后台时，Android 10 的后台启动限制
+     * （areBackgroundActivityStartsAllowed=false）会拦掉深链和 LaunchActivity，
+     * 所以顺序是：返回键 →（不行）最近任务卡片 →（不行）回桌面深链（只在应用仍可见/被豁免时有效）。
+     */
+    private boolean recoverToAlipay(String pkg, String where) {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return false;
+        }
+        if (waitInAlipay(600)) {
+            return true;
+        }
+        Logs.i("[" + where + "] 当前在外部应用（" + describePkg(pkg) + "），按一次返回");
+        s.back();
+        sleep(1000);
+        if (waitInAlipay(1200)) {
+            Logs.i("[" + where + "] 已返回支付宝");
+            return true;
+        }
+        Logs.i("[" + where + "] 返回键退不出外部应用，改用「最近任务」卡片回到支付宝");
+        if (s.openFromRecents("Alipay Ant Forest", "Alipay", "蚂蚁森林", "支付宝")) {
+            if (waitInAlipay(3000)) {
+                Logs.i("[" + where + "] 已通过最近任务回到支付宝");
+                return true;
+            }
+        }
+        Logs.i("[" + where + "] 最近任务没切回支付宝，回桌面尝试深链（后台可能被限制）");
+        s.home();
+        sleep(600);
+        launchDeepLink();
+        if (waitInAlipay(4500)) {
+            Logs.i("[" + where + "] 已通过深链回到支付宝");
+            return true;
+        }
+        return false;
+    }
+
     /** 支付宝蚂蚁森林页面（标题含 Ant Forest，或画面里有「找能量」药丸 / 「领奖励」圆钮 / 「一键收」）。 */
     private boolean looksLikeForestPage() {
         ForestAccessibilityService s = svc();
@@ -386,22 +426,16 @@ public class ForestEngine implements Runnable {
                 continue;
             }
             if (!inAlipayPkg(pkg)) {
-                Logs.i("[" + where + "] 当前不在支付宝（" + pkg + "），先按返回");
-                s.back();
-                sleep(1200);
-                if (waitInAlipay(1500)) {
-                    continue;
-                }
                 if (reopenTries >= 2) {
-                    Logs.i("[" + where + "] 深链重开 " + reopenTries + " 次都没能回到支付宝，放弃该阶段");
+                    Logs.i("[" + where + "] 回不到支付宝，放弃该阶段");
                     return false;
                 }
                 reopenTries++;
-                Logs.i("[" + where + "] 从 " + pkg + " 回到桌面，深链重开蚂蚁森林 " + reopenTries + "/2");
-                s.home();
-                sleep(600);
-                openForest();
-                continue;
+                if (recoverToAlipay(pkg, where)) {
+                    continue;
+                }
+                Logs.i("[" + where + "] 回不到支付宝，放弃该阶段");
+                return false;
             }
             // 仍在支付宝里
             if (isFindEnergySummary(s)) {
@@ -457,6 +491,7 @@ public class ForestEngine implements Runnable {
         if (s == null) {
             return false;
         }
+        int recoverTries = 0;
         for (int i = 0; i < 10 && running; i++) {
             String pkg = s.activePackage();
             if (pkg.isEmpty()) {
@@ -464,10 +499,14 @@ public class ForestEngine implements Runnable {
                 continue;
             }
             if (!inAlipayPkg(pkg)) {
-                Logs.i("[" + where + "] 已跳出支付宝（" + pkg + "），按返回");
-                s.back();
-                sleep(1200);
-                continue;
+                if (recoverTries >= 2) {
+                    return false;
+                }
+                recoverTries++;
+                if (recoverToAlipay(pkg, where)) {
+                    continue;
+                }
+                return false;
             }
             if (isLoadingPage(s)) {
                 sleep(700);
@@ -548,21 +587,16 @@ public class ForestEngine implements Runnable {
                 continue;
             }
             if (!inAlipayPkg(pkg)) {
-                Logs.i("[" + where + "] 不在支付宝（" + pkg + "），按返回尝试回到支付宝");
-                s.back();
-                sleep(1200);
-                if (waitInAlipay(1500)) {
-                    continue;
-                }
                 if (reopenTries >= 2) {
                     Logs.i("[" + where + "] 回不到支付宝，放弃");
                     return false;
                 }
                 reopenTries++;
-                s.home();
-                sleep(600);
-                openForest();
-                continue;
+                if (recoverToAlipay(pkg, where)) {
+                    continue;
+                }
+                Logs.i("[" + where + "] 回不到支付宝，放弃");
+                return false;
             }
             if (isFindEnergySummary(s)) {
                 Logs.i("[" + where + "] 当前是「找能量」结算页，点返回箭头回到好友页");
@@ -1427,7 +1461,7 @@ public class ForestEngine implements Runnable {
         return openRewardPanel(s);
     }
 
-    /** 从外部 App 回到支付宝：先按返回；退不出就回桌面走深链。 */
+    /** 从外部 App 回到支付宝：先按返回；退不出就走「最近任务卡片」。 */
     private boolean returnToAlipay(ForestAccessibilityService s) {
         for (int i = 0; i < 2; i++) {
             s.back();
@@ -1440,14 +1474,7 @@ public class ForestEngine implements Runnable {
                 return true;
             }
         }
-        Logs.i("[返回] 返回键没能退出外部应用，回桌面后用深链重开支付宝");
-        s.home();
-        sleep(800);
-        if (inAlipay()) {
-            return true;
-        }
-        openForest();
-        return inAlipay() || waitInAlipay(8000);
+        return recoverToAlipay(s.activePackage(), "返回支付宝");
     }
 
     /** 回不到奖励面板时的恢复路径（在支付宝内不按系统返回，避免退出蚂蚁森林）。 */
@@ -1741,18 +1768,40 @@ public class ForestEngine implements Runnable {
         }
     }
 
-    /** 从抽奖页退回森林首页。 */
+    /**
+     * 从抽奖页退回森林首页。
+     * 用小程序顶栏的返回箭头（已在真机验证：抽奖页 → 森林首页），不用系统返回键 ——
+     * 之前用系统返回：第一下回首页但首页识别失败，第二下就把整个蚂蚁森林退掉、退回我们自己的
+     * App / 桌面，之后后台又拉不起支付宝（BAL 限制），整轮后面的领奖励全废。
+     */
     private void leaveDrawPage(ForestAccessibilityService s) {
-        for (int i = 0; i < 3 && running; i++) {
-            if (isOwnForestHome()) {
+        for (int i = 0; i < 4 && running; i++) {
+            if (!inAlipayPkg(s.activePackage())) {
+                break;
+            }
+            boolean onDraw = readDrawChances(s) >= 0 || s.hasText("消耗活力值");
+            if (onDraw) {
+                if (s.tapBackArrow()) {
+                    sleep(2200);
+                    continue;
+                }
+                Logs.i("[抽奖] 抽奖页没找到返回箭头");
+                break;
+            }
+            // 已不在抽奖页：优先看首页元素；认不出就看标题（自家森林标题是 "Ant Forest"）
+            if (isOwnForestHome() || s.hasText("找能量共获得")) {
                 Logs.i("[抽奖] 已返回森林首页");
                 return;
             }
-            if (readDrawChances(s) < 0 && isRewardPanelOpen(s)) {
+            String t = s.forestTitle();
+            if (t != null && t.contains("Ant Forest") && !t.contains("'s Ant Forest")) {
+                Logs.i("[抽奖] 已返回森林首页（标题：" + t + "）");
+                return;
+            }
+            if (isRewardPanelOpen(s)) {
                 break;
             }
-            s.back();
-            sleep(1500);
+            sleep(1000);
         }
         if (isOwnForestHome()) {
             Logs.i("[抽奖] 已返回森林首页");
@@ -1761,6 +1810,7 @@ public class ForestEngine implements Runnable {
         if (ensureOwnForestHome("抽奖结束")) {
             Logs.i("[抽奖] 已回到自己的森林首页");
         } else {
+            saveFrame("draw_leave_fail");
             Logs.i("[抽奖] 未能确认回到森林首页");
         }
     }
