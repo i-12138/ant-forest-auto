@@ -28,7 +28,9 @@ public class ScheduleReceiver extends BroadcastReceiver {
 
     public static final String ACTION_RUN = "com.inkstone.antforest.SCHEDULED_RUN";
     public static final int NOTIF_ALARM = 3001;
+    private static final int NOTIF_FAIL = 3002;
     private static final String CH_ALARM = "alarm";
+    private static final String CH_RUN = "run";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -52,46 +54,59 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
         launch.putExtra(LaunchActivity.EXTRA_MODE, LaunchActivity.MODE_SCHEDULE);
 
-        // 1) 趁广播的豁免窗口，第一时间直接启动（不要 goAsync 后再启动，越早越好）
-        try {
-            context.startActivity(launch);
-            Logs.i("已直接拉起定时唤醒界面");
-        } catch (Throwable t) {
-            Logs.i("直接拉起定时唤醒界面失败: " + t);
-        }
-        // 2) 全屏意图通知兜底：锁屏/熄屏时系统会直接拉起该界面
-        postFullScreen(app, launch);
-
-        // 3) 异步复查：若界面还没起来（被系统拦截），补拉并重发通知
         final PendingResult pending = goAsync();
         new Thread(() -> {
-            for (int i = 0; i < 4; i++) {
-                sleep(1500);
-                if (LaunchActivity.isVisible() || ForestEngine.isRunning()) {
-                    Logs.i("定时唤醒界面已在前台");
-                    break;
+            // 1) 先趁广播的豁免窗口，第一时间直接拉一次
+            try {
+                app.startActivity(launch);
+                Logs.i("已直接拉起定时唤醒界面");
+            } catch (Throwable t) {
+                Logs.i("直接拉起定时唤醒界面失败: " + t);
+            }
+            // 2) 全屏意图通知兜底：锁屏/熄屏时系统会直接拉起该界面
+            postFullScreen(app, launch);
+
+            // 3) 轮询界面是否真的起来了；没起来就补拉（最多补 2 次），每次补拉后给足 3.5 秒让它 resume。
+            //
+            // 真机复盘（2026-12-31 15:53 用户定时失败 vs 16:02 复现成功，EMUI Android 10）：
+            //  - 闹钟从 Doze 唤醒后，广播里第一次 startActivity 的记录被创建了，但系统没让它 resume
+            //    （hwPS_PopupBackgroundWindowHelper CHECK_RESULT:DENY + BAL areBackgroundActivityStartsAllowed=false），
+            //    必须再拉一次才真的起来；
+            //  - 补拉带 CLEAR_TOP，会把"正在 resume 路上"的上一个实例直接 finish 掉（am_finish_activity reason=clear-task-top）。
+            //    15:53 那次补拉间隔只有 1.5s：第 2 个实例恰好在 1.5s 时才 resume，2ms 后就被第 3 次补拉清掉，
+            //    流程一行都没跑；第 3 个实例又一直没 resume —— 整次定时就这样失败了；
+            //    16:02 那次第 2 个实例 0.4s 就 resume 了，所以在下次补拉前就被认定为"已在前台"，成功。
+            //  → 结论：补拉间隔必须大于 resume 延迟（给 3.5s），且补拉次数不要多。
+            boolean up = false;
+            for (int attempt = 0; attempt < 3 && !up; attempt++) {
+                if (attempt > 0) {
+                    Logs.i("定时唤醒界面尚未出现，重试拉起（第 " + attempt + " 次）");
+                    try {
+                        app.startActivity(launch);
+                    } catch (Throwable ignored) {
+                    }
                 }
-                if (i >= 2) {
-                    // 前两次只是"界面还在路上"，再往后还没起来就不再硬拉（避免重复解锁）
-                    Logs.i("定时唤醒界面仍未出现，停止重试");
-                    break;
+                for (int i = 0; i < 14; i++) {   // 14 × 250ms = 3.5s
+                    sleep(250);
+                    if (LaunchActivity.isVisible() || ForestEngine.isRunning()) {
+                        up = true;
+                        break;
+                    }
                 }
-                Logs.i("定时唤醒界面尚未出现，重试拉起（第 " + (i + 1) + " 次）");
-                try {
-                    app.startActivity(launch);
-                } catch (Throwable ignored) {
-                }
-                if (i == 1) {
-                    postFullScreen(app, launch);
-                }
+            }
+            if (up) {
+                Logs.i("定时唤醒界面已在前台");
+            } else {
+                Logs.i("定时唤醒界面未能拉起（可能被系统拦截），改发普通通知提醒");
+                notifyLaunchFailed(app);
+            }
+
+            // 4) 不论这次成功与否，都安排下一次
+            if (Prefs.schedEnabled(app)) {
+                Scheduler.schedule(app);
             }
             pending.finish();
         }, "sched-launch").start();
-
-        // 4) 不论这次成功与否，都安排下一次
-        if (Prefs.schedEnabled(context)) {
-            Scheduler.schedule(context);
-        }
     }
 
     private static void wakeScreen(Context context) {
@@ -143,6 +158,37 @@ public class ScheduleReceiver extends BroadcastReceiver {
             Logs.i("已发出全屏意图通知（锁屏兜底拉起界面）");
         } catch (Throwable t) {
             Logs.i("全屏意图通知失败: " + t);
+        }
+    }
+
+    /** 拉起失败：撤掉挂着的全屏意图通知，换成一条普通提醒（点开看日志）。 */
+    private static void notifyLaunchFailed(Context context) {
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            nm.cancel(NOTIF_ALARM);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(new NotificationChannel(
+                        CH_RUN, "定时提醒", NotificationManager.IMPORTANCE_HIGH));
+            }
+            Intent open = new Intent(context, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            PendingIntent pi = PendingIntent.getActivity(context, 2, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification n = new Notification.Builder(context)
+                    .setContentTitle("森林收割机")
+                    .setContentText("定时收取未能自动启动，请打开应用查看日志（可重新点一次「一键自动准备」后重试）")
+                    .setStyle(new Notification.BigTextStyle().bigText(
+                            "定时收取未能自动启动，请打开应用查看日志（可重新点一次「一键自动准备」后重试）"))
+                    .setSmallIcon(R.drawable.ic_stat_on)
+                    .setChannelId(CH_RUN)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(NOTIF_FAIL, n);
+        } catch (Throwable ignored) {
         }
     }
 

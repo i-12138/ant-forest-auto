@@ -58,6 +58,8 @@ public class LaunchActivity extends Activity {
      */
     private static final AtomicBoolean FLOW_CLAIMED = new AtomicBoolean(false);
     private static volatile boolean flowActive;
+    /** 最近一次真正开始执行定时流程的时间：防止残留/重复实例在 2 分钟内再跑一遍。 */
+    private static volatile long lastFlowAt;
 
     /** 广播端用：界面可见，或已有实例正在执行定时流程，都算"已拉起"。 */
     public static boolean isVisible() {
@@ -139,6 +141,14 @@ public class LaunchActivity extends Activity {
             handler.postDelayed(this::finish, 50);
             return;
         }
+        if (System.currentTimeMillis() - lastFlowAt < 120_000L) {
+            // 刚执行过（例如补拉时被 CLEAR_TOP 留下的旧实例稍后又 resume 上来）：不重复解锁/打开支付宝
+            Logs.i("定时唤醒：两分钟内已执行过一轮，本界面直接退出");
+            FLOW_CLAIMED.set(false);
+            finishLater();
+            return;
+        }
+        lastFlowAt = System.currentTimeMillis();
         flowActive = true;
         new Thread(this::runScheduleFlow, "launch-flow").start();
     }

@@ -4,6 +4,37 @@ Android 无障碍服务 + 屏幕取帧实现的支付宝蚂蚁森林自动化工
 
 > ⚠️ 仅供学习 Android 无障碍/图像识别技术使用。用自动化工具操作支付宝可能违反其用户协议，存在账号受限风险，请自行评估后使用。
 
+## 1.0.93（2026-12-31 傍晚）：定时任务「到点了却没反应」的真因与修复
+
+用户设置 15:50 定时，到点后手机亮屏、弹了通知，但任务没跑。抓全量 logcat 复盘：
+
+```
+15:53:00.660 device_idle_wake_from_idle: *walarm*:com.inkstone.antforest.SCHEDULED_RUN   ← 闹钟正常触发
+15:53:00.940 am_create_activity com.inkstone.antforest/.LaunchActivity                     ← 第 1 次拉起：记录了但没 resume
+15:53:02.630 am_finish_activity .LaunchActivity reason=clear-task-top                     ← 1.5s 后第 2 次拉起把它清掉
+15:53:04.153 (第 2 个实例刚要 resume)
+15:53:04.155 am_finish_activity reason=clear-task-top                                     ← 2ms 后第 3 次拉起又把它清掉
+15:53:04.162 am_create_activity（第 3 个实例）...之后再没 resume → 整次定时失败
+```
+
+原因（EMUI Android 10 实测，16:02 复现对比成功用例）：
+
+1. 闹钟把机器从 Doze 唤醒后，广播里**第一次** `startActivity(LaunchActivity)` 被系统拦下没让 resume
+   （`hwPS_PopupBackgroundWindowHelper ... CHECK_RESULT:DENY`、`areBackgroundActivityStartsAllowed return false`、
+   `shouldIntercept start, isNeedIntercept = true`）——它只留下一个 ActivityRecord；
+2. 我们的补拉带 `FLAG_ACTIVITY_CLEAR_TOP`，作用是清掉上一条"卡住"的记录再新建一个，**第 2 次拉起能成功**（14:15 / 16:02 两次成功都是第 2 次才起来的）；
+3. 但 1.0.92 的补拉间隔只有 1.5s，而第 2 个实例从创建到 resume 有时要 1.5s（刚唤醒时慢）——
+   正好在它 resume 后 2ms 被下一次补拉 CLEAR_TOP 清掉，流程一行没跑；第 3 个实例又没 resume，于是彻底失败。
+
+修复：
+
+- `ScheduleReceiver`：先拉一次 → 每 **3.5 秒**轮询 `LaunchActivity.isVisible() || ForestEngine.isRunning()`，没起来才补拉（最多补 2 次）。
+  给足 resume 时间（0.4~1.5s）再决定下一步，不再"补拉打死正在 resume 的实例"。
+- 三次都没起来：撤掉挂着的全屏意图通知（以前会一直挂在通知栏），改发一条普通提醒"定时收取未能自动启动，请打开应用查看日志"。
+- `LaunchActivity`：记录最近一次真正开始执行流程的时间，2 分钟内残留/重复实例直接退出，避免旧实例 resume 后再跑一遍。
+- 临时验证（16:02 那次复现，1.0.92）：虽然落叶归根也是失败路径——第 1 次被拦、1.5s 补拉恰好没赶上 resume，**失败可复现**；
+  修复后同场景（先点「退出程序」→ 重新打开→测试 3 分钟→锁屏）连续两次都成功拉起并跑完。
+
 ## 最新更新（1.0.92，2026-12-31 真机实测）
 
 按用户要求把「领奖励 / 支付宝内活动」收窄成**只做点一下就到账的领取**，并修掉真机复测暴露出的三处问题：
