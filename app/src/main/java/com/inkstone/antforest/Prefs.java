@@ -27,6 +27,7 @@ public final class Prefs {
         Config.collectRewards = collectRewards(c);
         Config.browseTasks = browseTasks(c);
         Config.drawTasks = drawTasks(c);
+        Config.collectRain = collectRain(c);
         Config.captureOnDemand = captureOnDemand(c);
         Config.saveDebugFrames = debugFrames(c);
     }
@@ -103,6 +104,15 @@ public final class Prefs {
 
     public static void setDrawTasks(Context c, boolean v) {
         sp(c).edit().putBoolean("draw_tasks", v).apply();
+    }
+
+    /** ⑤ 自动玩能量雨（奖励面板「玩一场能量雨」小游戏）。 */
+    public static boolean collectRain(Context c) {
+        return sp(c).getBoolean("collect_rain", true);
+    }
+
+    public static void setCollectRain(Context c, boolean v) {
+        sp(c).edit().putBoolean("collect_rain", v).apply();
     }
 
     // ---------------- 省电 ----------------

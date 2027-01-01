@@ -311,4 +311,116 @@ public final class Pixels {
         }
         return null;
     }
+
+    // ------------------------------------------------------------ ⑤ 能量雨
+
+    /**
+     * 能量雨小游戏里正在下落的亮黄绿色能量球中心点（按 y 从大到小排序：最靠下、最快掉出屏幕的先点）。
+     *
+     * 真机实测（2027-01-01，1080x2340）：
+     *  - 球是 ~150px 直径的亮黄绿圆球，核心 RGB 约 (190~210, 220~240, 20~90)，天空/草地/树都不会命中；
+     *  - 在 8px 网格（起点偏移 4px）上采样，颜色判据 g>200 && r>110 && b<130 && g-b>110 && g>=r-10；
+     *  - 8 邻域连通域：格数 >= 25（约 1600px²），外接框 60~280px 且宽高差 <= 90px（圆形），
+     *    中心 y >= 150；排除左上角（状态栏）；中心取外接框中心。
+     * 实测一帧能稳定找出 9~15 个球（结算页为 0 个）。
+     * 注意：其它页面（首页/奖励面板）也可能有零星的黄绿色块被命中，
+     * 调用方必须先用控件文本「已拯救能量 / 剩余时间」确认正在游戏里，再点本方法的结果。
+     */
+    public static List<Point> findRainBalls(Bitmap bmp) {
+        List<Point> out = new ArrayList<>();
+        if (bmp == null) {
+            return out;
+        }
+        final int step = 8;
+        final int off = 4;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= off * 2 || h <= off * 2) {
+            return out;
+        }
+        int sw = (w - off + step - 1) / step;
+        int sh = (h - off + step - 1) / step;
+        boolean[] mask = new boolean[sw * sh];
+        int[] row = new int[w];
+        for (int j = 0; j < sh; j++) {
+            int y = off + j * step;
+            bmp.getPixels(row, 0, w, 0, y, w, 1);
+            int base = j * sw;
+            for (int i = 0; i < sw; i++) {
+                int c = row[off + i * step];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (g > 200 && r > 110 && b < 130 && g - b > 110 && g >= r - 10) {
+                    mask[base + i] = true;
+                }
+            }
+        }
+        boolean[] seen = new boolean[mask.length];
+        int[] queue = new int[mask.length];
+        for (int idx0 = 0; idx0 < mask.length; idx0++) {
+            if (!mask[idx0] || seen[idx0]) {
+                continue;
+            }
+            int head = 0;
+            int tail = 1;
+            queue[0] = idx0;
+            seen[idx0] = true;
+            int count = 0;
+            int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
+            while (head < tail) {
+                int idx = queue[head++];
+                int cy = idx / sw;
+                int cx = idx - cy * sw;
+                count++;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = cy + dy;
+                    if (ny < 0 || ny >= sh) {
+                        continue;
+                    }
+                    int nbase = ny * sw;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) {
+                            continue;
+                        }
+                        int nx = cx + dx;
+                        if (nx < 0 || nx >= sw) {
+                            continue;
+                        }
+                        int ni = nbase + nx;
+                        if (mask[ni] && !seen[ni]) {
+                            seen[ni] = true;
+                            queue[tail++] = ni;
+                        }
+                    }
+                }
+            }
+            if (count < 25) {
+                continue;
+            }
+            int bw = (maxX - minX + 1) * step;
+            int bh = (maxY - minY + 1) * step;
+            if (bw < 60 || bw > 280 || bh < 60 || bh > 280) {
+                continue;
+            }
+            if (Math.abs(bw - bh) > 90) {
+                continue;
+            }
+            int cxPix = off + (minX + maxX) * step / 2;
+            int cyPix = off + (minY + maxY) * step / 2;
+            if (cyPix < 150) {
+                continue;
+            }
+            if (cxPix < 150 && cyPix < 300) {
+                continue;   // 左上角状态栏
+            }
+            out.add(new Point(cxPix, cyPix));
+        }
+        out.sort((a, b) -> Integer.compare(b.y, a.y));
+        return out;
+    }
 }

@@ -38,8 +38,19 @@ public class ScreenCaptureService extends Service {
 
     private static final String CHANNEL_ID = "capture";
     private static final int NOTIF_ID = 1001;
-    /** 取帧节流：最少间隔 ms（≈5 帧/秒，够识别用，明显降低 CPU/内存带宽占用）。 */
-    private static final long MIN_FRAME_GAP_MS = 200;
+    /** 默认取帧节流：最少间隔 ms（≈5 帧/秒，够识别用，明显降低 CPU/内存带宽占用）。 */
+    private static final long DEFAULT_FRAME_GAP_MS = 200;
+    /** 当前取帧节流间隔（能量雨小游戏期间临时调小到 ~60ms，跑完恢复 200ms）。 */
+    private static volatile long frameGapMs = DEFAULT_FRAME_GAP_MS;
+
+    /** 动态调整取帧节流间隔（毫秒，限制在 30~1000）。 */
+    public static void setFrameGap(long ms) {
+        frameGapMs = Math.max(30L, Math.min(1000L, ms));
+    }
+
+    public static long frameGap() {
+        return frameGapMs;
+    }
 
     private static volatile ScreenCaptureService instance;
 
@@ -255,7 +266,7 @@ public class ScreenCaptureService extends Service {
                     return;
                 }
                 long now = System.currentTimeMillis();
-                if (now - lastCapture < MIN_FRAME_GAP_MS) {
+                if (now - lastCapture < frameGapMs) {
                     return;
                 }
                 lastCapture = now;

@@ -128,6 +128,17 @@ public class MainActivity extends Activity implements Logs.Sink {
         });
         root.addView(cbDraw);
 
+        CheckBox cbRain = new CheckBox(this);
+        cbRain.setText("⑤ 自动玩能量雨（奖励面板「玩一场能量雨」，实时点下落能量球）");
+        cbRain.setChecked(Config.collectRain);
+        cbRain.setOnCheckedChangeListener((b, c) -> {
+            Config.collectRain = c;
+            Prefs.setCollectRain(this, c);
+            Logs.i(c ? "已开启：自动玩能量雨（进能量雨页 → 立即开启 → 实时识别并点击下落能量球）"
+                     : "已关闭：不玩能量雨");
+        });
+        root.addView(cbRain);
+
         TextView fnHint = new TextView(this);
         fnHint.setTextSize(11);
         fnHint.setTextColor(Color.GRAY);
@@ -137,7 +148,10 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + "并记入「不做的活动」名单，以后也跳过；"
                 + "\n• ④ 走独立的抽奖页：森林首页右上角「1t」挂件（红色角标是剩余次数）→ 页内大黄按钮连抽，"
                 + "「还有 N 次机会」读到 0 或次数不再减少就返回森林；"
-                + "\n• ② 关 → 不打开奖励面板；④ 关 → 完全不进抽奖页，两者互不影响。");
+                + "\n• ⑤ 能量雨：奖励面板「玩一场能量雨」→ 立即开启 → 游戏期间在本应用内实时取帧（约 16 帧/秒）"
+                + "识别亮黄绿色下落能量球并逐个点击 → 结算页只读分数，点一次返回箭头回森林（不点「送TA机会」）；"
+                + "没有入口/没有次数就跳过；"
+                + "\n• ② 关 → 不打开奖励面板（⑤ 会自己打开）；④ 关 → 完全不进抽奖页；三者互不影响。");
         fnHint.setPadding(0, dp(2), 0, dp(6));
         root.addView(fnHint);
 
@@ -514,6 +528,7 @@ public class MainActivity extends Activity implements Logs.Sink {
                 + " ｜ 任务：" + (ForestEngine.isRunning() ? "运行中" : "空闲")
                 + "\n开关：好友=" + onOff(Config.collectFriends)
                 + " 每日奖励=" + onOff(Config.collectRewards)
+                + " 能量雨=" + onOff(Config.collectRain)
                 + " 省电=" + onOff(Config.captureOnDemand));
 
         String base = String.format(Locale.US, "%02d:%02d", Prefs.hour(this), Prefs.minute(this));

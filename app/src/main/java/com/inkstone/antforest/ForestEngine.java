@@ -60,6 +60,7 @@ public class ForestEngine implements Runnable {
         Logs.i("本轮开关：收好友=" + Config.collectFriends
                 + " 每日奖励（仅点一下到账）=" + Config.collectRewards
                 + " 去抽奖=" + Config.drawTasks
+                + " 能量雨=" + Config.collectRain
                 + " 省电取帧=" + Config.captureOnDemand
                 + " 调试帧=" + Config.saveDebugFrames);
         running = true;
@@ -143,6 +144,10 @@ public class ForestEngine implements Runnable {
             // 关掉「领每日奖励」时完全不打开面板。
             if (Config.collectRewards && running) {
                 collectRewards();
+            }
+            // ⑤ 自动玩能量雨：奖励面板「玩一场能量雨」→ 立即开启 → 实时识别下落球并点击
+            if (Config.collectRain && running) {
+                collectRainActivity();
             }
             Logs.i("=== 任务结束：共点能量球 " + ballTaps + " 个，用时 "
                     + ((System.currentTimeMillis() - t0) / 1000) + "s ===");
@@ -2056,6 +2061,358 @@ public class ForestEngine implements Runnable {
         Point p = Pixels.findBigYellowButton(bmp, bmp.getWidth(), bmp.getHeight());
         bmp.recycle();
         return p;
+    }
+
+    // ------------------------------------------------------------ ⑤ 能量雨
+
+    private static final String RAIN_HUD_SAVED = "已拯救能量";
+    private static final String RAIN_HUD_TIME = "剩余时间";
+    private static final String RAIN_START = "立即开启";
+    private static final String RAIN_RESULT = "恭喜获得";
+
+    private int rainScreenW() {
+        return Math.round(Config.BASE_W * scaleX);
+    }
+
+    private int rainScreenH() {
+        return Math.round(Config.BASE_H * scaleY);
+    }
+
+    /**
+     * ⑤ 自动玩能量雨（奖励面板里的「玩一场能量雨」小游戏）。
+     *
+     * 真机流程（2027-01-01 实测）：
+     *  1) 奖励面板列表里有一行标题「玩一场能量雨」，右侧药丸按钮「去看看」（在列表偏下，可能要下滑）；
+     *  2) 点进去是「能量雨」页面：大绿按钮「立即开启」（基准 540,1875）；
+     *  3) 点「立即开启」后 3-2-1 倒计时，然后球从上方落下（一局约 20 秒），
+     *     顶部 HUD「剩余时间 00:xx」「已拯救能量 000g」；球是亮黄绿色圆球，下落约 85~130 px/s；
+     *  4) 结束后同一页面变成结算页：「恭喜获得 xg 绿色能量」+ 送好友机会（不点「送TA机会」）+ 好友排名；
+     *  5) 结算页点一次小程序返回箭头 → 回到森林首页（奖励面板已关闭）。
+     *
+     * 画面是动态的，adb 截图来回太慢，所以游戏过程全部在本应用内完成：
+     *  MediaProjection 取帧（临时把取帧间隔从 200ms 调到 ~60ms）+ 颜色连通域找球 + 无障碍手势点击。
+     * 只有控件文本确认「已拯救能量 / 剩余时间」时才点，其它页面即使画面里出现黄绿色块也绝不点。
+     */
+    private void collectRainActivity() {
+        ForestAccessibilityService s = svc();
+        if (s == null) {
+            return;
+        }
+        Logs.i("[能量雨] 开始：奖励面板 → 玩一场能量雨 → 立即开启 → 实时识别并点击下落能量球");
+        if (!ensureOwnForestHome("能量雨前")) {
+            Logs.i("[能量雨] 回不到自己的森林首页，跳过能量雨");
+            return;
+        }
+        if (!openRewardPanel(s)) {
+            Logs.i("[能量雨] 奖励面板没打开，跳过能量雨");
+            return;
+        }
+        if (!openRainEntry(s)) {
+            Logs.i("[能量雨] 奖励面板里没找到「玩一场能量雨」入口（今天可能已玩过），跳过");
+            if (isRewardPanelOpen(s)) {
+                s.closeRewardPanel();
+                sleep(800);
+            }
+            return;
+        }
+        // 等「能量雨」页面出来（标题/文案 + 立即开启 / 游戏 HUD / 结算页任一）
+        boolean page = false;
+        for (int i = 0; i < 20 && running; i++) {
+            sleep(500);
+            if (s.hasText("能量雨") && (s.hasText(RAIN_START) || s.hasText(RAIN_HUD_SAVED)
+                    || s.hasText(RAIN_HUD_TIME) || s.hasText(RAIN_RESULT) || s.hasText("找更多能量"))) {
+                page = true;
+                break;
+            }
+        }
+        if (!page) {
+            Logs.i("[能量雨] 没进入能量雨页面，尝试回到森林首页");
+            saveFrame("50_rain_no_page");
+            ensureOwnForestHome("能量雨未进入");
+            return;
+        }
+        saveFrame("50_rain_page");
+        if (!s.hasText(RAIN_START)) {
+            Logs.i("[能量雨] 页面没有「立即开启」（今天可能已玩过）→ 返回");
+            leaveRainPage(s);
+            return;
+        }
+        if (!tapRainStart(s)) {
+            Logs.i("[能量雨] 没点到「立即开启」，放弃");
+            leaveRainPage(s);
+            return;
+        }
+        Logs.i("[能量雨] 已点「立即开启」，等倒计时结束出现游戏 HUD");
+        // 等倒计时结束、游戏开始（出现「已拯救能量 / 剩余时间」）；若直接出现结算页说明已无次数
+        boolean started = false;
+        long waitEnd = System.currentTimeMillis() + 12000;
+        while (System.currentTimeMillis() < waitEnd && running) {
+            sleep(200);
+            if (s.hasText(RAIN_HUD_SAVED) || s.hasText(RAIN_HUD_TIME)) {
+                started = true;
+                break;
+            }
+            if (s.hasText(RAIN_RESULT)) {
+                break;
+            }
+        }
+        if (started) {
+            playRainGame(s);
+        } else {
+            Logs.i("[能量雨] 没等到游戏开始（未出现「已拯救能量」）");
+        }
+        // 等结算页
+        boolean result = false;
+        long resEnd = System.currentTimeMillis() + 6000;
+        while (System.currentTimeMillis() < resEnd && running) {
+            if (s.hasText(RAIN_RESULT)) {
+                result = true;
+                break;
+            }
+            if (s.hasText(RAIN_START)) {
+                break;
+            }
+            sleep(300);
+        }
+        if (result) {
+            String score = rainScore(s);
+            Logs.i("[能量雨] 结算：恭喜获得" + (score.isEmpty() ? "（没读到数字）" : " " + score + " 绿色能量"));
+        } else {
+            Logs.i("[能量雨] 没看到结算页（恭喜获得）");
+        }
+        saveFrame("51_rain_after");
+        leaveRainPage(s);
+    }
+
+    /**
+     * 在已打开的奖励面板里找「玩一场能量雨」那一行并点右侧药丸按钮（去看看）。
+     * 找不到就向下滑动列表再找（该行在列表偏下位置）。
+     */
+    private boolean openRainEntry(ForestAccessibilityService s) {
+        int sw = rainScreenW();
+        int sh = rainScreenH();
+        for (int scroll = 0; scroll <= 7 && running; scroll++) {
+            Rect title = null;
+            for (AccessibilityNodeInfo n : s.textNodes()) {
+                String t = n.getText() == null ? "" : n.getText().toString().trim();
+                if (t.isEmpty() || t.length() > 12 || !t.contains("能量雨")) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0) {
+                    continue;   // 被面板盖住的首页同名节点 rect 为 0
+                }
+                if (r.centerY() < sh * 0.15 || r.centerY() > sh * 0.90) {
+                    continue;   // 太靠顶/太靠底：被挡住或只露出一半，先滚到可见区域
+                }
+                title = r;
+                break;
+            }
+            if (title != null) {
+                Rect pill = rainRowPill(s, title, sw);
+                int x = pill != null ? pill.centerX() : Math.round(sw * 0.815f);
+                int y = pill != null ? pill.centerY() : title.centerY();
+                if (pill == null || Math.abs(y - title.centerY()) > 40) {
+                    y = title.centerY();
+                }
+                Logs.i("[能量雨] 找到「玩一场能量雨」入口：标题 y=" + title.centerY()
+                        + "，点右侧按钮 @" + x + "," + y);
+                s.tap(x, y);
+                sleep(1500);
+                return true;
+            }
+            if (scroll < 7) {
+                Logs.i("[能量雨] 当前屏没看到「玩一场能量雨」，上滑列表继续找（第 " + (scroll + 1) + " 次）");
+                s.swipe(540, Math.round(sh * 0.78f), 540, Math.round(sh * 0.45f), 420);
+                sleep(1300);
+            }
+        }
+        return false;
+    }
+
+    /** 同一行右侧的药丸按钮外接框；找不到返回 null。 */
+    private Rect rainRowPill(ForestAccessibilityService s, Rect title, int sw) {
+        Rect best = null;
+        int bestArea = 0;
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String l = ForestAccessibilityService.label(n).trim();
+            if (l.isEmpty() || l.length() > 12) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0 || r.height() > 220) {
+                continue;
+            }
+            if (Math.abs(r.centerY() - title.centerY()) > 70) {
+                continue;
+            }
+            if (r.centerX() < sw * 0.66f || r.centerX() > sw * 0.97f) {
+                continue;
+            }
+            int area = r.width() * r.height();
+            if (area > bestArea) {
+                bestArea = area;
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    /** 点能量雨开始页的大绿按钮「立即开启」（优先按控件坐标，找不到再按基准坐标兜底）。 */
+    private boolean tapRainStart(ForestAccessibilityService s) {
+        for (AccessibilityNodeInfo n : s.findClickable(RAIN_START)) {
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0 && s.tap(r.centerX(), r.centerY())) {
+                return true;
+            }
+        }
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = n.getText() == null ? "" : n.getText().toString().trim();
+            if (!t.equals(RAIN_START)) {
+                continue;
+            }
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0 && s.tap(r.centerX(), r.centerY())) {
+                return true;
+            }
+        }
+        Logs.i("[能量雨] 控件里没找到「立即开启」按钮，按基准坐标 540,1875 兜底点击");
+        return s.tap(Math.round(540 * scaleX), Math.round(1875 * scaleY));
+    }
+
+    /**
+     * 实时玩：循环「取帧 → 找球 → 点最靠下的球」，直到 HUD 文本消失（游戏结束）或超时。
+     * 取帧间隔临时调到 Config.rainFrameGapMs（≈60ms），结束后无论成败都恢复 200ms。
+     */
+    private void playRainGame(ForestAccessibilityService s) {
+        Logs.i("[能量雨] 游戏开始：实时帧识别 + 点击（取帧间隔 " + Config.rainFrameGapMs
+                + "ms，一帧最多点 " + Config.rainTapsPerFrame + " 个球）");
+        long t0 = System.currentTimeMillis();
+        long deadline = t0 + Config.rainMaxMs;
+        long lastHudAt = 0;
+        boolean hudAlive = true;
+        int missHud = 0;
+        int frames = 0;
+        int ballsSeen = 0;
+        int taps = 0;
+        long lastTapAt = 0;
+        int lastTapX = -9999;
+        int lastTapY = -9999;
+        ScreenCaptureService.setFrameGap(Config.rainFrameGapMs);
+        try {
+            while (running && System.currentTimeMillis() < deadline) {
+                long now = System.currentTimeMillis();
+                if (now - lastHudAt >= 250) {
+                    lastHudAt = now;
+                    hudAlive = s.hasText(RAIN_HUD_SAVED) || s.hasText(RAIN_HUD_TIME);
+                    if (hudAlive) {
+                        missHud = 0;
+                    } else {
+                        missHud++;
+                    }
+                }
+                if (!hudAlive) {
+                    if (missHud >= 2) {
+                        break;   // 连续两次（约 0.4~0.5 秒）都读不到游戏 HUD：本局结束
+                    }
+                    sleep(60);
+                    continue;   // 状态未确认时绝不按画面乱点
+                }
+                Bitmap bmp = ScreenCaptureService.grab();
+                if (bmp == null) {
+                    sleep(30);
+                    continue;
+                }
+                List<Point> balls;
+                try {
+                    balls = Pixels.findRainBalls(bmp);
+                } finally {
+                    bmp.recycle();
+                }
+                frames++;
+                if (balls.isEmpty()) {
+                    sleep(10);
+                    continue;
+                }
+                ballsSeen += balls.size();
+                if (frames == 1 || frames % 25 == 0) {
+                    Logs.i("[能量雨] 第 " + frames + " 帧：识别到 " + balls.size()
+                            + " 个下落能量球（最靠下 y=" + balls.get(0).y + "）");
+                }
+                int perFrame = Math.max(1, Config.rainTapsPerFrame);
+                int n = 0;
+                for (Point b : balls) {
+                    if (n >= perFrame) {
+                        break;
+                    }
+                    long t = System.currentTimeMillis();
+                    if (t - lastTapAt < 90 && Math.abs(b.x - lastTapX) < 70 && Math.abs(b.y - lastTapY) < 100) {
+                        continue;   // 刚点过的那个球（可能正在消失），先点别的
+                    }
+                    if (s.tap(b.x, b.y)) {
+                        taps++;
+                        n++;
+                        lastTapAt = System.currentTimeMillis();
+                        lastTapX = b.x;
+                        lastTapY = b.y;
+                    }
+                }
+                sleep(8);
+            }
+        } finally {
+            ScreenCaptureService.setFrameGap(200);
+        }
+        long cost = System.currentTimeMillis() - t0;
+        Logs.i("[能量雨] 游戏结束：处理 " + frames + " 帧，识别到球 " + ballsSeen + " 个次，点击 "
+                + taps + " 次，用时 " + (cost / 1000) + "s");
+    }
+
+    /** 结算页上「xg」形式的能量数（读不到返回空串）。 */
+    private String rainScore(ForestAccessibilityService s) {
+        for (AccessibilityNodeInfo n : s.textNodes()) {
+            String t = ForestAccessibilityService.label(n).replace(" ", "");
+            if (t.length() <= 8 && t.matches("\\d+(\\.\\d+)?g")) {
+                return t;
+            }
+        }
+        return "";
+    }
+
+    /** 从能量雨页（开始页/结算页）退回：只点一次小程序返回箭头，再确认回到自家森林首页。 */
+    private void leaveRainPage(ForestAccessibilityService s) {
+        for (int i = 0; i < 3 && running; i++) {
+            if (isOwnForestHome()) {
+                return;
+            }
+            if (!inAlipayPkg(s.activePackage())) {
+                break;
+            }
+            boolean onRain = s.hasText("能量雨") && (s.hasText(RAIN_RESULT) || s.hasText(RAIN_START)
+                    || s.hasText(RAIN_HUD_SAVED) || s.hasText("找更多能量"));
+            if (onRain) {
+                if (s.tapBackArrow()) {
+                    sleep(1800);
+                    continue;
+                }
+                Logs.i("[能量雨] 能量雨页没找到返回箭头");
+                break;
+            }
+            break;
+        }
+        if (isOwnForestHome()) {
+            Logs.i("[能量雨] 已返回森林首页");
+            return;
+        }
+        if (ensureOwnForestHome("能量雨结束")) {
+            Logs.i("[能量雨] 已回到自己的森林首页");
+        } else {
+            saveFrame("52_rain_leave_fail");
+            Logs.i("[能量雨] 未能确认回到森林首页");
+        }
     }
 
 }

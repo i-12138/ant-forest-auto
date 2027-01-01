@@ -86,6 +86,18 @@ public final class Config {
     /** ④ 去抽奖：专门进「去抽奖」活动页，两个皮肤各自签到 + 抽完。 */
     public static boolean drawTasks = true;
 
+    /** ⑤ 自动玩能量雨：奖励面板「玩一场能量雨」→ 立即开启 → 实时识别下落能量球并逐个点击。 */
+    public static boolean collectRain = true;
+
+    /** ⑤ 能量雨：游戏期间取帧节流间隔（毫秒）。球下落约 85~130 px/s，60ms 一帧（≈16 帧/秒）足够跟手。 */
+    public static long rainFrameGapMs = 60;
+
+    /** ⑤ 能量雨：单局最长时间（毫秒，安全上限，正常一局约 20 秒）。 */
+    public static long rainMaxMs = 45000;
+
+    /** ⑤ 能量雨：一帧里最多同时点几个球（点完立刻重新取帧，避免用过期的球位置）。 */
+    public static int rainTapsPerFrame = 3;
+
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
     public static boolean captureOnDemand = true;
 
