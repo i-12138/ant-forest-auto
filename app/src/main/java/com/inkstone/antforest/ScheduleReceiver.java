@@ -29,12 +29,21 @@ public class ScheduleReceiver extends BroadcastReceiver {
     public static final String ACTION_RUN = "com.inkstone.antforest.SCHEDULED_RUN";
     public static final int NOTIF_ALARM = 3001;
     private static final int NOTIF_FAIL = 3002;
-    // 渠道重要性创建后不可改：老渠道叫 alarm，新建 alarm2 确保一定是 HIGH + 锁屏可见
-    private static final String CH_ALARM = "alarm2";
+    /**
+     * 全屏唤醒渠道：渠道重要性创建后 App 改不了（只能用户改），而且真机发现系统/用户会把
+     * 这类"静音渠道"的重要性从 4(HIGH) 降到 3(DEFAULT) —— 降到 3 后 SystemUI 就不再发
+     * fullScreenIntent（日志：Notification has fullScreenIntent; sending ... entry.importance=4
+     * 只在 4 时出现），后台又拉不起 Activity，定时就整次失败。
+     * 所以：到点时检查现役渠道（alarm_v1、alarm_v2…）的重要性，低于 HIGH 就新建下一个并删掉旧的，
+     * 始终拿一个重要性=HIGH 的新渠道来发全屏意图通知。
+     */
+    private static final String CH_ALARM_PREFIX = "alarm_v";
+    private static final int CH_ALARM_MAX_VER = 50;
     private static final String CH_RUN = "run";
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        Logs.attach(context.getApplicationContext());
         String action = intent == null ? null : intent.getAction();
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
@@ -45,7 +54,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
             return;
         }
 
-        Logs.i("定时任务到点：唤醒屏幕并拉起定时唤醒界面");
+        Logs.i("定时任务到点：唤醒屏幕并拉起定时唤醒界面（全屏渠道 " + alarmChannelStatus(context) + "）");
         final Context app = context.getApplicationContext();
         wakeScreen(app);
 
@@ -110,7 +119,8 @@ public class ScheduleReceiver extends BroadcastReceiver {
             if (up) {
                 Logs.i("定时唤醒界面已在前台");
             } else {
-                Logs.i("定时唤醒界面未能拉起（可能被系统拦截），改发普通通知提醒");
+                Logs.i("定时唤醒界面未能拉起（可能被系统拦截），改发普通通知提醒；当前全屏渠道 "
+                        + alarmChannelStatus(app));
                 notifyLaunchFailed(app);
             }
 
@@ -138,29 +148,78 @@ public class ScheduleReceiver extends BroadcastReceiver {
         }
     }
 
-    private static void postFullScreen(Context context, Intent launch) {
-        try {
-            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) {
-                return;
+    /**
+     * 选一个importance=HIGH 的全屏唤醒渠道：从 alarm_v1 开始找，已有且重要性够就复用；
+     * 被降级了或者还没建过，就用下一个编号新建（新渠道默认按请求的 HIGH 生效）并清理旧渠道。
+     */
+    private static String ensureAlarmChannel(NotificationManager nm, String[] outInfo) {
+        String pick = null;
+        String downgraded = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            for (int v = 1; v <= CH_ALARM_MAX_VER; v++) {
+                String id = CH_ALARM_PREFIX + v;
+                NotificationChannel ch = nm.getNotificationChannel(id);
+                if (ch == null) {
+                    pick = id;   // 这个编号还没被用过 → 用它新建
+                    break;
+                }
+                if (ch.getImportance() >= NotificationManager.IMPORTANCE_HIGH) {
+                    pick = id;   // 现役渠道仍然 HIGH → 复用
+                    break;
+                }
+                // 被降级：记下，继续找下一个编号
+                downgraded = id + "(重要性=" + ch.getImportance() + ")";
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (pick == null) {
+                pick = CH_ALARM_PREFIX + CH_ALARM_MAX_VER;
+            }
+            NotificationChannel exist = nm.getNotificationChannel(pick);
+            if (exist == null) {
                 NotificationChannel ch = new NotificationChannel(
-                        CH_ALARM, "定时执行（全屏唤醒）", NotificationManager.IMPORTANCE_HIGH);
+                        pick, "定时执行（全屏唤醒）", NotificationManager.IMPORTANCE_HIGH);
                 ch.setShowBadge(false);
                 ch.setSound(null, null);
                 ch.enableVibration(false);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 ch.setBypassDnd(true);
                 nm.createNotificationChannel(ch);
+                // 清理旧的全屏唤醒渠道，避免设置页里越堆越多
+                try {
+                    for (NotificationChannel c : nm.getNotificationChannels()) {
+                        String cid = c.getId();
+                        if (cid != null && cid.startsWith(CH_ALARM_PREFIX) && !cid.equals(pick)) {
+                            nm.deleteNotificationChannel(cid);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
             }
+            NotificationChannel cur = nm.getNotificationChannel(pick);
+            int imp = cur == null ? -1 : cur.getImportance();
+            outInfo[0] = pick + " 重要性=" + imp + (downgraded != null ? "（旧渠道被降级：" + downgraded + "，已换新渠道）" : "");
+        } else {
+            outInfo[0] = "API<26";
+        }
+        return pick;
+    }
+
+    private static void postFullScreen(Context context, Intent launch) {
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            String[] info = new String[]{""};
+            String chId = ensureAlarmChannel(nm, info);
             PendingIntent full = PendingIntent.getActivity(context, 1, launch,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification n = new Notification.Builder(context)
+            Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(context, chId)
+                    : new Notification.Builder(context);
+            Notification n = b
                     .setContentTitle("森林收割机")
                     .setContentText("定时收取开始")
                     .setSmallIcon(R.drawable.ic_stat_on)
-                    .setChannelId(CH_ALARM)
                     .setPriority(Notification.PRIORITY_MAX)
                     .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setCategory(Notification.CATEGORY_ALARM)
@@ -169,9 +228,30 @@ public class ScheduleReceiver extends BroadcastReceiver {
                     .setAutoCancel(true)
                     .build();
             nm.notify(NOTIF_ALARM, n);
-            Logs.i("已发出全屏意图通知（锁屏兜底拉起界面）");
+            Logs.i("已发出全屏意图通知（渠道 " + info[0] + "）");
         } catch (Throwable t) {
             Logs.i("全屏意图通知失败: " + t);
+        }
+    }
+
+    /** 界面显示用：当前全屏唤醒渠道 + 重要性（正常应为 4=HIGH；低于 4 下次到点会自动换新渠道）。 */
+    public static String alarmChannelStatus(Context c) {
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                return "未知";
+            }
+            for (int v = 1; v <= CH_ALARM_MAX_VER; v++) {
+                NotificationChannel ch = nm.getNotificationChannel(CH_ALARM_PREFIX + v);
+                if (ch != null) {
+                    int imp = ch.getImportance();
+                    return ch.getId() + " 重要性=" + imp
+                            + (imp >= NotificationManager.IMPORTANCE_HIGH ? "（正常）" : "（偏低，下次到点会自动换新渠道）");
+                }
+            }
+            return "尚未创建（首次到点自动创建）";
+        } catch (Throwable t) {
+            return "未知";
         }
     }
 

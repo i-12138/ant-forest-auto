@@ -129,6 +129,7 @@ public class ScreenCaptureService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        Logs.attach(getApplicationContext());
     }
 
     @Override

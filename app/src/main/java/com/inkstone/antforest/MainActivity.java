@@ -40,6 +40,7 @@ public class MainActivity extends Activity implements Logs.Sink {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Logs.attach(getApplicationContext());
         setTitle("森林收割机");
 
         // 开关状态从配置恢复（三个功能互相独立）
@@ -523,7 +524,8 @@ public class MainActivity extends Activity implements Logs.Sink {
 
         if (keepAliveView != null) {
             keepAliveView.setText("电池优化白名单：" + (isIgnoringBattery() ? "已加入 ✅" : "未加入（建议点下面 ① 加入）")
-                    + "\n应用启动管理（自启动 / 关联启动 / 后台活动）：请在系统设置里确认三项都已打开");
+                    + "\n应用启动管理（自启动 / 关联启动 / 后台活动）：请在系统设置里确认三项都已打开"
+                    + "\n全屏通知渠道：" + ScheduleReceiver.alarmChannelStatus(this));
         }
         if (skipListBtn != null) {
             int n = Prefs.externalTasks(this).size();

@@ -41,6 +41,7 @@ public class ForestEngine implements Runnable {
     }
 
     public static synchronized void start(Context ctx) {
+        Logs.attach(ctx.getApplicationContext());
         if (running) {
             Logs.i("任务已在运行");
             return;
