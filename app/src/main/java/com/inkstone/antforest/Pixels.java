@@ -175,22 +175,36 @@ public final class Pixels {
     /** 底部左侧第三个白色圆钮（领奖励）中心；找不到返回 null。 */
     public static Point findRewardIcon(Bitmap bmp, int w, int h) {
         Rect area = new Rect(0, (int) (h * 0.60), (int) (w * 0.55), (int) (h * 0.75));
-        List<Rect> circles = blobs(bmp, area, 0f, 360f, 0f, 0.22f, 0.85f, 1500, 2);
-        if (circles.size() < 3) {
-            return null;
-        }
+        // 白色圆环 + 内嵌彩色图案：圆环经常被角标/节庆装饰切碎（2027-01-01 实测「领奖励」圆环裂成 1412px 主块 + 若干小碎片，
+        // 低于原来 1500 的阈值 → 首页识别失败整轮放弃），所以阈值放宽到 700px，并允许外接框只测到圆环的一部分。
+        List<Rect> blobs = blobs(bmp, area, 0f, 360f, 0f, 0.25f, 0.82f, 700, 2);
         List<Rect> row = new ArrayList<>();
-        for (Rect r : circles) {
-            if (r.width() > 60 && r.width() < 220 && r.height() > 60 && r.height() < 220) {
+        for (Rect r : blobs) {
+            if (r.width() >= 90 && r.width() <= 220 && r.height() >= 55 && r.height() <= 220) {
                 row.add(r);
             }
         }
         if (row.size() < 3) {
             return null;
         }
-        row.sort((a, b) -> Integer.compare(a.centerX(), b.centerX()));
-        Rect target = row.get(2);
-        return new Point(target.centerX(), target.centerY());
+        // 三个图标（消息 / 背包 / 领奖励）在同一水平线上：按 y 聚成一行，取一行里第 3 个（最右）= 领奖励
+        Rect best = null;
+        for (Rect a : row) {
+            List<Rect> line = new ArrayList<>();
+            for (Rect b : row) {
+                if (Math.abs(b.centerY() - a.centerY()) <= 60) {
+                    line.add(b);
+                }
+            }
+            if (line.size() >= 3) {
+                line.sort((p, q) -> Integer.compare(p.centerX(), q.centerX()));
+                Rect third = line.get(2);
+                if (best == null || third.centerX() > best.centerX()) {
+                    best = third;
+                }
+            }
+        }
+        return best == null ? null : new Point(best.centerX(), best.centerY());
     }
 
     /**

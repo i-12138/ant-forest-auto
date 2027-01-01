@@ -595,14 +595,19 @@ public class ForestEngine implements Runnable {
         if (s == null || !inAlipayPkg(s.activePackage())) {
             return false;
         }
+        // 标题可读且明确是自家森林（"Ant Forest"，不带 "'s"）时，「找能量」药丸也可以作为首页证据；
+        // 好友森林的标题是 "xxx's Ant Forest"，不会被误判。
+        String t = s.forestTitle();
+        boolean ownTitle = t != null && t.contains("Ant Forest") && !t.contains("'s Ant Forest");
         // 画面识别在页面切换动画期间可能拿到上一帧，连续取 3 帧（间隔 450ms）任意一帧命中即可
         for (int k = 0; k < 3 && running; k++) {
             Bitmap bmp = ScreenCaptureService.grab();
             if (bmp != null) {
                 boolean reward = Pixels.findRewardIcon(bmp, bmp.getWidth(), bmp.getHeight()) != null;
                 boolean oneKey = Pixels.findOneKeyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
+                boolean pill = ownTitle && Pixels.findEnergyButton(bmp, bmp.getWidth(), bmp.getHeight()) != null;
                 bmp.recycle();
-                if (reward && !oneKey) {
+                if (!oneKey && (reward || pill)) {
                     return true;
                 }
             }
