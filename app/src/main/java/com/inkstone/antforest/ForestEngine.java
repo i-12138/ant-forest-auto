@@ -2196,7 +2196,8 @@ public class ForestEngine implements Runnable {
     private boolean openRainEntry(ForestAccessibilityService s) {
         int sw = rainScreenW();
         int sh = rainScreenH();
-        for (int scroll = 0; scroll <= 7 && running; scroll++) {
+        final int maxScroll = 5;
+        for (int scroll = 0; scroll <= maxScroll && running; scroll++) {
             Rect title = null;
             for (AccessibilityNodeInfo n : s.textNodes()) {
                 String t = n.getText() == null ? "" : n.getText().toString().trim();
@@ -2227,7 +2228,7 @@ public class ForestEngine implements Runnable {
                 sleep(1500);
                 return true;
             }
-            if (scroll < 7) {
+            if (scroll < maxScroll) {
                 Logs.i("[能量雨] 当前屏没看到「玩一场能量雨」，上滑列表继续找（第 " + (scroll + 1) + " 次）");
                 s.swipe(540, Math.round(sh * 0.78f), 540, Math.round(sh * 0.45f), 420);
                 sleep(1300);

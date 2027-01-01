@@ -96,7 +96,7 @@ public final class Config {
     public static long rainMaxMs = 45000;
 
     /** ⑤ 能量雨：一帧里最多同时点几个球（点完立刻重新取帧，避免用过期的球位置）。 */
-    public static int rainTapsPerFrame = 3;
+    public static int rainTapsPerFrame = 2;
 
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
     public static boolean captureOnDemand = true;

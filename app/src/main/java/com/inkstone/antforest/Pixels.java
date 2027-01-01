@@ -429,6 +429,11 @@ public final class Pixels {
             if (cyPix < 150) {
                 continue;
             }
+            // 游戏画布到底部系统导航栏（实测 1080x2340 时导航栏 y≥2214）上方就结束了：
+            // 贴近导航栏的球不点，防止手势落到系统返回/主页键上（球掉出去就算了）
+            if (cyPix > h - Math.max(110, h / 18)) {
+                continue;
+            }
             if (cxPix < 150 && cyPix < 300) {
                 continue;   // 左上角状态栏
             }
