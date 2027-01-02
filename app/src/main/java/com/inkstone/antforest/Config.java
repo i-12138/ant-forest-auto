@@ -95,8 +95,21 @@ public final class Config {
     /** ⑤ 能量雨：单局最长时间（毫秒，安全上限，正常一局约 20 秒）。 */
     public static long rainMaxMs = 45000;
 
-    /** ⑤ 能量雨：一帧里最多同时点几个球（点完立刻重新取帧，避免用过期的球位置）。 */
-    public static int rainTapsPerFrame = 2;
+    /**
+     * ⑤ 能量雨：两次点击之间的最小间隔（毫秒）。
+     * 无障碍手势一次笔画 45ms，期间再 dispatchGesture 会把上一个手势顶掉（笔画没走完就不生效），
+     * 所以两次点击必须串行等上一次结束——参考开源方案 AutoJS 的 press() 也是同步等待。
+     */
+    public static long rainTapIntervalMs = 60;
+
+    /** ⑤ 能量雨：点击时给球的 y 加的下落提前量（像素）。取帧到落指有 ~100ms 延迟，球速 85~130px/s，补 25px 提高命中率。 */
+    public static int rainPredictPx = 25;
+
+    /** ⑤ 能量雨：连续这么久识别不到球就切「固定列盲点」模式（节日皮肤换色时颜色检测会失效；开源方案实测盲点可满分）。 */
+    public static long rainBlindAfterMs = 3000;
+
+    /** ⑤ 能量雨：游戏 HUD 连续多少次（每次间隔 250ms）读不到才判定本局结束，防止控件树短暂卡顿导致中途弃局浪费机会。 */
+    public static int rainMissHudGrace = 10;
 
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
     public static boolean captureOnDemand = true;
