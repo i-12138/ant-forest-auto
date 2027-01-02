@@ -2154,29 +2154,22 @@ public class ForestEngine implements Runnable {
                 Logs.i("[能量雨] 第 " + round + " 局没找到开始按钮，停止");
                 break;
             }
+            if (!s.hasText("找更多能量")) {
+                // 「找更多能量」在能量雨开始页和结算页都有、奖励面板里没有。
+                // 没有它说明可能还停在奖励面板——此时兜底坐标/盲点会误点面板里的活动行，宁可放弃。
+                Logs.i("[能量雨] 页面没有「找更多能量」标记，可能不在能量雨页，放弃本局（机会不会被消耗）");
+                break;
+            }
             if (!tapRainStart(s)) {
                 Logs.i("[能量雨] 没点到开始按钮，放弃");
                 break;
             }
-            Logs.i("[能量雨] 已点开始按钮（第 " + round + " 局），等倒计时结束出现游戏 HUD");
-            // 等倒计时结束、游戏开始（出现「已拯救能量 / 剩余时间」）；若直接出现结算页说明已无次数
-            boolean started = false;
-            long waitEnd = System.currentTimeMillis() + 12000;
-            while (System.currentTimeMillis() < waitEnd && running) {
-                sleep(200);
-                if (s.hasText(RAIN_HUD_SAVED) || s.hasText(RAIN_HUD_TIME)) {
-                    started = true;
-                    break;
-                }
-                if (s.hasText(RAIN_RESULT)) {
-                    break;
-                }
-            }
-            if (started) {
-                playRainGame(s);
-            } else {
-                Logs.i("[能量雨] 没等到游戏开始（未出现「已拯救能量」）");
-            }
+            Logs.i("[能量雨] 已点开始按钮（第 " + round + " 局），等页面加载和 3-2-1 倒计时 "
+                    + Config.rainStartDelayMs + "ms");
+            // 实测：游戏进行中 HUD（已拯救能量/剩余时间）是画布画的，控件树里读不到，
+            // 所以只能按固定延迟等倒计时结束，再用「结算页/开始按钮出现」来判断游戏结束。
+            sleep(Config.rainStartDelayMs);
+            playRainGame(s);
             // 等结算页
             boolean result = false;
             long resEnd = System.currentTimeMillis() + 12000;
@@ -2194,7 +2187,7 @@ public class ForestEngine implements Runnable {
             } else {
                 Logs.i("[能量雨] 第 " + round + " 局没看到结算页（恭喜获得）");
             }
-            if (!s.hasText("再来一次")) {
+            if (!s.hasText(RAIN_AGAIN)) {
                 break;   // 没有赠送的机会了
             }
             Logs.i("[能量雨] 结算页有「再来一次」（好友赠送的机会），再来一局");
@@ -2308,27 +2301,32 @@ public class ForestEngine implements Runnable {
     }
 
     /**
-     * 实时玩：循环「取帧 → 找球 → 点最靠下的球」，直到 HUD 文本连续多次消失（游戏结束）或超时。
+     * 实时玩：循环「取帧 → 找球 → 点最靠下的球」，直到确认游戏结束或超出点球窗口。
      *
-     * 与开源方案比对后的关键设计（2027-01-02，v1.0.99）：
-     *  1) 点击串行：无障碍手势笔画 45ms，期间再 dispatchGesture 会把上一个手势顶掉，
-     *     所以每次点击后等 rainTapIntervalMs 再发下一次（此前一帧连点 2 个球会丢掉第一个）；
-     *  2) 盲点兜底：连续 rainBlindAfterMs 识别不到球就切固定列盲点（y=45% 屏高，避开顶部 HUD 和底部导航栏），
-     *     参考开源 AutoJS 方案（5 列盲点实测可满分），识别到球自动切回点球模式；
-     *  3) 提前量：点球 y 加 rainPredictPx 下落补偿（开源 IPL 项目用 314px/s×延迟补偿，我们延迟小补 25px 足够）；
-     *  4) 结束判定放宽：HUD 连续 rainMissHudGrace 次（~2.5s）读不到才算结束，防止控件树短暂卡顿弃局浪费机会。
+     * 与开源方案比对 + 2027-01-02 真机实测后的关键设计（v1.0.100）：
+     *  1) 结束信号只用「结算页（恭喜获得）的控件文本」——实测游戏进行中 HUD（已拯救能量/剩余时间）
+     *     是画布画的、控件树里读不到（v1.0.99 因为等 HUD 出现一球没点，0g 收场）；
+     *     开始按钮不用作结束信号：页面加载/切换期间它的节点可能残留，误判会让整局不点；
+     *  2) 每次点击前都确认状态检查在 250ms 内且不在结算页：结算页上有「送TA机会」按钮，
+     *     盲点/误报点上去会把来之不易的机会送出去；
+     *  3) 点击串行：无障碍手势笔画 45ms，期间再 dispatchGesture 会把上一个手势顶掉，
+     *     所以每次点击后等 rainTapIntervalMs（60ms）再发下一次（开源 AutoJS 方案的 press() 同步等待，同理）；
+     *  4) 盲点兜底：连续 rainBlindAfterMs 识别不到球就切 5 固定列盲点（y=45% 屏高，避开顶部 HUD 与底部导航栏），
+     *     重新识别到球自动切回（节日皮肤换色时颜色检测会失效；开源方案实测盲点可满分）；
+     *  5) 提前量：点球 y 加 rainPredictPx 下落补偿（开源 IPL 项目用 314px/s×延迟做位置预测，我们链路短，补 25px 足够）；
+     *  6) 硬窗口：rainPlayWindowMs（30s）后无论画面如何都停手——正常一局 ~20s，结算页一定已出现。
      */
     private static final float[] RAIN_BLIND_COLS = {0.16f, 0.32f, 0.50f, 0.68f, 0.84f};
 
     private void playRainGame(ForestAccessibilityService s) {
-        Logs.i("[能量雨] 游戏开始：逐球识别点击（取帧 " + Config.rainFrameGapMs + "ms，点球间隔 "
-                + Config.rainTapIntervalMs + "ms，提前量 +" + Config.rainPredictPx
-                + "px，" + (Config.rainBlindAfterMs / 1000) + "s 没球切盲点）");
+        Logs.i("[能量雨] 开始点球：窗口 " + (Config.rainPlayWindowMs / 1000) + "s，取帧 "
+                + Config.rainFrameGapMs + "ms，点球间隔 " + Config.rainTapIntervalMs
+                + "ms，提前量 +" + Config.rainPredictPx + "px，"
+                + (Config.rainBlindAfterMs / 1000) + "s 没球切盲点");
         long t0 = System.currentTimeMillis();
-        long deadline = t0 + Config.rainMaxMs;
-        long lastHudAt = 0;
-        boolean hudAlive = true;
-        int missHud = 0;
+        long deadline = t0 + Config.rainPlayWindowMs;
+        long lastStateAt = 0;
+        boolean onEndPage = false;   // 结算页或开始页出现 = 游戏结束
         int frames = 0;
         int taps = 0;
         long lastBallAt = t0;
@@ -2341,17 +2339,16 @@ public class ForestEngine implements Runnable {
         try {
             while (running && System.currentTimeMillis() < deadline) {
                 long now = System.currentTimeMillis();
-                if (now - lastHudAt >= 250) {
-                    lastHudAt = now;
-                    hudAlive = s.hasText(RAIN_HUD_SAVED) || s.hasText(RAIN_HUD_TIME);
-                    missHud = hudAlive ? 0 : missHud + 1;
-                }
-                if (!hudAlive) {
-                    if (missHud >= Config.rainMissHudGrace) {
-                        break;   // 连续 ~2.5 秒读不到游戏 HUD：本局结束
+                if (now - lastStateAt >= 250) {
+                    lastStateAt = now;
+                    // 结算页的文本是真实控件节点，出现「恭喜获得」即游戏结束。
+                    // 注意：不能用「开始按钮出现」当结束信号——页面加载/切换期间开始按钮的节点可能还在，
+                    // 误判会让整局一个球都不点（v1.0.99 的教训）；开始页误点画布是无害的。
+                    onEndPage = s.hasText(RAIN_RESULT);
+                    if (onEndPage) {
+                        Logs.i("[能量雨] 检测到结算页，游戏结束，停止点球");
+                        break;
                     }
-                    sleep(60);
-                    continue;   // 状态未确认时绝不按画面乱点
                 }
                 Bitmap bmp = ScreenCaptureService.grab();
                 if (bmp == null) {
@@ -2372,11 +2369,13 @@ public class ForestEngine implements Runnable {
                     }
                     lastBallAt = System.currentTimeMillis();
                     Point b = balls.get(0);   // 已按 y 从大到小排序：最靠下的先点
-                    int ty = Math.min(b.y + Config.rainPredictPx, sh - navGuard);
-                    if (s.tap(b.x, ty)) {
-                        taps++;
+                    if (isSafeToTap(s, lastStateAt)) {
+                        int ty = Math.min(b.y + Config.rainPredictPx, sh - navGuard);
+                        if (s.tap(b.x, ty)) {
+                            taps++;
+                        }
+                        sleep(Config.rainTapIntervalMs);   // 等上一个手势走完再发下一个
                     }
-                    sleep(Config.rainTapIntervalMs);   // 等上一个手势走完再发下一个
                     if (frames % 20 == 0) {
                         Logs.i("[能量雨] 第 " + frames + " 帧：识别到 " + balls.size()
                                 + " 个球，累计点击 " + taps + " 次");
@@ -2389,6 +2388,9 @@ public class ForestEngine implements Runnable {
                                 + "s 没识别到球（可能换节日皮肤），切固定列盲点模式");
                     }
                     if (blindMode) {
+                        if (!isSafeToTap(s, lastStateAt)) {
+                            break;   // 盲点前必须确认不在结算页（有「送TA机会」按钮），状态过期就重新查
+                        }
                         float colX = RAIN_BLIND_COLS[blindIdx++ % RAIN_BLIND_COLS.length];
                         if (s.tap(Math.round(sw * colX), Math.round(sh * 0.45f))) {
                             taps++;
@@ -2403,8 +2405,16 @@ public class ForestEngine implements Runnable {
             ScreenCaptureService.setFrameGap(200);
         }
         long cost = System.currentTimeMillis() - t0;
-        Logs.i("[能量雨] 游戏结束：处理 " + frames + " 帧，点击 " + taps + " 次，用时 " + (cost / 1000) + "s"
+        Logs.i("[能量雨] 点球结束：处理 " + frames + " 帧，点击 " + taps + " 次，用时 " + (cost / 1000) + "s"
                 + (blindMode ? "（结束时处于盲点模式）" : ""));
+    }
+
+    /** 点击前 250ms 内的状态检查仍然有效（不在结算页）才允许点；过期就重查一次，查到结算页则返回 false。 */
+    private boolean isSafeToTap(ForestAccessibilityService s, long lastStateAt) {
+        if (System.currentTimeMillis() - lastStateAt <= 250) {
+            return true;
+        }
+        return !s.hasText(RAIN_RESULT);
     }
 
     /** 结算页上「xg」形式的能量数（读不到返回空串）。 */

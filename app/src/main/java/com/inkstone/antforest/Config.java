@@ -108,8 +108,15 @@ public final class Config {
     /** ⑤ 能量雨：连续这么久识别不到球就切「固定列盲点」模式（节日皮肤换色时颜色检测会失效；开源方案实测盲点可满分）。 */
     public static long rainBlindAfterMs = 3000;
 
-    /** ⑤ 能量雨：游戏 HUD 连续多少次（每次间隔 250ms）读不到才判定本局结束，防止控件树短暂卡顿导致中途弃局浪费机会。 */
-    public static int rainMissHudGrace = 10;
+    /**
+     * ⑤ 能量雨：点「立即开启」后到开始点球之间的等待（毫秒）——页面加载 + 3-2-1 倒计时。
+     * 实测（2027-01-02）：游戏进行中 HUD「已拯救能量/剩余时间」是画布画的，控件树里读不到，
+     * 所以不能用「出现 HUD」当游戏开始信号，只能按时间推进。
+     */
+    public static long rainStartDelayMs = 4500;
+
+    /** ⑤ 能量雨：从点球开始算的最长点球窗口（毫秒）。正常一局 ~20s，30s 后无论画面如何都不再点（防误触结算页按钮）。 */
+    public static long rainPlayWindowMs = 30000;
 
     /** 省电：只在本轮收取期间取帧，结束后释放 MediaProjection（平时不占电）。 */
     public static boolean captureOnDemand = true;
